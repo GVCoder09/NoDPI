@@ -126,11 +126,17 @@ class Resolver:
     ) -> Optional[Tuple[List[Address], int]]:
         """Addresses and TTL from the first working server, None if there is none"""
 
+        try:
+            queries = {qtype: build_query(host, qtype) for qtype in (TYPE_A, TYPE_AAAA)}
+        except ValueError:
+            # The name is bad, not the servers
+            raise socket.gaierror(socket.EAI_NONAME, f"{host} is not a valid name") from None
+
         for server in servers:
             if self._skipped(server):
                 continue
             try:
-                answer = await self._query_server(server, host)
+                answer = await self._query_server(server, queries)
             except Exception as e:
                 self._record_failure(server, e)
                 continue
@@ -138,10 +144,12 @@ class Resolver:
             return answer
         return None
 
-    async def _query_server(self, server: DohServer, host: str) -> Tuple[List[Address], int]:
+    async def _query_server(
+        self, server: DohServer, queries: Dict[int, bytes]
+    ) -> Tuple[List[Address], int]:
         async def one(qtype: int) -> Tuple[int, List[str], int]:
             raw = await asyncio.wait_for(
-                server.query(build_query(host, qtype), self._bootstrap), QUERY_TIMEOUT
+                server.query(queries[qtype], self._bootstrap), QUERY_TIMEOUT
             )
             return parse_response(raw, qtype)
 
