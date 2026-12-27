@@ -26,7 +26,7 @@ from nodpi.ui.formatting import format_size
 READ_CHUNK = 1500
 CONNECT_TIMEOUT = 10
 CLIENT_HELLO_TIMEOUT = 30
-FIRST_RESPONSE_TIMEOUT = 8
+FIRST_RESPONSE_TIMEOUT = 5
 RACE_METHODS = ("primary", "oob", "primary")
 RACE_SCHEDULE = (0, 0.1, 0.2, 1.5, 1.6, 1.7)
 # The reply takes longer to start with a small window, but almost every attempt succeeds
