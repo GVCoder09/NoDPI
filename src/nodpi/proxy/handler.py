@@ -28,7 +28,7 @@ CONNECT_TIMEOUT = 10
 CLIENT_HELLO_TIMEOUT = 30
 FIRST_RESPONSE_TIMEOUT = 8
 RACE_METHODS = ("primary", "oob", "primary")
-RACE_SCHEDULE = (0, 0.1, 0.2, 0.35, 0.5, 0.7, 0.9, 1.2, 1.5, 1.9, 2.4, 3.0, 3.7, 4.5, 5.4, 6.4)
+RACE_SCHEDULE = (0, 0.1, 0.2, 1.5, 1.6, 1.7)
 # The reply takes longer to start with a small window, but almost every attempt succeeds
 SMALL_WINDOW_RACE_SCHEDULE = (0, 2, 4)
 
