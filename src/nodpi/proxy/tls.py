@@ -3,6 +3,7 @@
 from typing import List, Optional, Tuple
 
 TLS_HANDSHAKE = 0x16
+TLS_ALERT = 0x15
 TLS_RECORD_HEADER_LEN = 5
 FRAGMENT_RECORD_PREFIX = bytes.fromhex("160304")
 SNI_CHUNK_SIZE = 2

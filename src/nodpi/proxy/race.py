@@ -5,6 +5,7 @@ from typing import Awaitable, Callable, List, Optional, Sequence, Tuple
 
 from nodpi.proxy.desync import send_with
 from nodpi.proxy.small_window import restore_window
+from nodpi.proxy.tls import TLS_ALERT
 
 Connection = Tuple[asyncio.StreamReader, asyncio.StreamWriter]
 Winner = Tuple[asyncio.StreamReader, asyncio.StreamWriter, bytes, str]
@@ -33,6 +34,9 @@ async def _attempt(
         first = await reader.read(READ_CHUNK)
         if not first:
             raise ConnectionError("closed by server")
+        # Some servers do not ignore the urgent byte and get a broken ClientHello
+        if method == "oob" and first[0] == TLS_ALERT:
+            raise ConnectionError("OOB is not supported by server")
         restore_window(writer.get_extra_info("socket"))
         return reader, writer, first, method
     except BaseException:
