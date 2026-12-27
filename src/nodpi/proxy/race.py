@@ -34,9 +34,9 @@ async def _attempt(
         first = await reader.read(READ_CHUNK)
         if not first:
             raise ConnectionError("closed by server")
-        # Some servers do not ignore the urgent byte and get a broken ClientHello
+        # Some routes, e.g. a VPN, pass the urgent byte as data and break the ClientHello
         if method == "oob" and first[0] == TLS_ALERT:
-            raise ConnectionError("OOB is not supported by server")
+            raise ConnectionError("OOB is not supported on this route")
         restore_window(writer.get_extra_info("socket"))
         return reader, writer, first, method
     except BaseException:
