@@ -19,6 +19,7 @@ from nodpi.proxy.connection import ConnectionInfo
 from nodpi.proxy.dead_hosts import DeadHosts
 from nodpi.proxy.desync import send_fragments
 from nodpi.proxy.race import race_client_hello
+from nodpi.proxy.small_window import needs_small_window, restore_window, shrink_window
 from nodpi.proxy.tls import TLS_HANDSHAKE, TLS_RECORD_HEADER_LEN, fragment_client_hello
 from nodpi.ui.formatting import format_size
 
@@ -28,6 +29,8 @@ CLIENT_HELLO_TIMEOUT = 30
 FIRST_RESPONSE_TIMEOUT = 8
 RACE_METHODS = ("primary", "oob", "primary")
 RACE_SCHEDULE = (0, 0.1, 0.2, 0.35, 0.5, 0.7, 0.9, 1.2, 1.5, 1.9, 2.4, 3.0, 3.7, 4.5, 5.4, 6.4)
+# The reply takes longer to start with a small window, but almost every attempt succeeds
+SMALL_WINDOW_RACE_SCHEDULE = (0, 2, 4)
 
 ConnKey = Tuple[str, int]
 
@@ -116,11 +119,17 @@ class ConnectionHandler(IConnectionHandler):
 
     # ------------------------------------------------------------- upstream
 
+    def _uses_small_window(self, domain: str) -> bool:
+        return self.config.small_window and self.blacklist_manager.is_blocked(domain)
+
     async def _open_upstream(
-        self, host: bytes, port: int
+        self, host: bytes, port: int, small_window: bool = False
     ) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         addresses = await self.resolver.resolve(host.decode())
-        sock = await asyncio.wait_for(connect_any(addresses, port, self.out_host), CONNECT_TIMEOUT)
+        setup = shrink_window if small_window else None
+        sock = await asyncio.wait_for(
+            connect_any(addresses, port, self.out_host, setup=setup), CONNECT_TIMEOUT
+        )
         try:
             return await asyncio.open_connection(sock=sock)
         except BaseException:
@@ -153,7 +162,8 @@ class ConnectionHandler(IConnectionHandler):
         self.statistics.update_traffic(response_size, 0)
         conn_info.traffic_in += response_size
 
-        remote_reader, remote_writer = await self._open_upstream(host, port)
+        small_window = self._uses_small_window(conn_info.dst_domain)
+        remote_reader, remote_writer = await self._open_upstream(host, port, small_window)
 
         writer.write(http.CONNECTION_ESTABLISHED)
         await writer.drain()
@@ -182,6 +192,7 @@ class ConnectionHandler(IConnectionHandler):
             remote_writer,
             conn_key,
             first_response_timeout=FIRST_RESPONSE_TIMEOUT if sent_hello else None,
+            small_window=small_window,
         )
 
     async def _race_and_pipe(
@@ -200,16 +211,24 @@ class ConnectionHandler(IConnectionHandler):
         primary = "disorder" if self.config.disordering else "plain"
         methods = [primary if m == "primary" else m for m in RACE_METHODS]
 
+        small_window = self._uses_small_window(conn_info.dst_domain)
+        server_ip = first_connection[1].get_extra_info("peername")[0]
+        schedule = (
+            SMALL_WINDOW_RACE_SCHEDULE
+            if small_window and needs_small_window(server_ip)
+            else RACE_SCHEDULE
+        )
+
         def on_sent(n: int) -> None:
             self.statistics.update_traffic(0, n)
             conn_info.traffic_out += n
 
         winner, attempts = await race_client_hello(
             first_connection,
-            lambda: self._open_upstream(host, port),
+            lambda: self._open_upstream(host, port, small_window),
             parts,
             methods,
-            RACE_SCHEDULE,
+            schedule,
             FIRST_RESPONSE_TIMEOUT,
             on_sent,
         )
@@ -349,6 +368,7 @@ class ConnectionHandler(IConnectionHandler):
         remote_writer: asyncio.StreamWriter,
         conn_key: ConnKey,
         first_response_timeout: Optional[float] = None,
+        small_window: bool = False,
     ) -> None:
         """Setup bidirectional piping between client and remote"""
 
@@ -365,6 +385,7 @@ class ConnectionHandler(IConnectionHandler):
                             "in",
                             conn_key,
                             first_read_timeout=first_response_timeout,
+                            small_window_writer=remote_writer if small_window else None,
                         )
                     ),
                 ]
@@ -377,6 +398,7 @@ class ConnectionHandler(IConnectionHandler):
         direction: str,
         conn_key: ConnKey,
         first_read_timeout: Optional[float] = None,
+        small_window_writer: Optional[asyncio.StreamWriter] = None,
     ) -> None:
         """Pipe data between reader and writer, optionally limiting the first read"""
 
@@ -397,6 +419,9 @@ class ConnectionHandler(IConnectionHandler):
                     data = await reader.read(READ_CHUNK)
                 if not data:
                     break
+                if small_window_writer is not None:
+                    restore_window(small_window_writer.get_extra_info("socket"))
+                    small_window_writer = None
 
                 if direction == "out":
                     self.statistics.update_traffic(0, len(data))

@@ -16,6 +16,7 @@ class ProxyConfig:
         self.blacklist_file = "blacklist.txt"
         self.disordering = True
         self.retries = True
+        self.small_window = True
         self.skip_dead_hosts = True
         self.doh = True
         self.doh_servers: List[str] = []

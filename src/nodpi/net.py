@@ -3,9 +3,10 @@
 import asyncio
 import ipaddress
 import socket
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 Address = Tuple[int, str]
+SocketSetup = Callable[[socket.socket, str], None]
 
 HAPPY_EYEBALLS_DELAY = 0.25
 
@@ -35,13 +36,17 @@ def interleave(addresses: List[Address]) -> List[Address]:
     return out
 
 
-async def _connect_one(address: Address, port: int, local_host: Optional[str]) -> socket.socket:
+async def _connect_one(
+    address: Address, port: int, local_host: Optional[str], setup: Optional[SocketSetup]
+) -> socket.socket:
     family, ip = address
     sock = socket.socket(family, socket.SOCK_STREAM)
     try:
         sock.setblocking(False)
         if local_host:
             sock.bind((local_host, 0))
+        if setup:
+            setup(sock, ip)
         await asyncio.get_running_loop().sock_connect(sock, (ip, port))
         return sock
     except BaseException:
@@ -54,8 +59,12 @@ async def connect_any(
     port: int,
     local_host: Optional[str] = None,
     delay: float = HAPPY_EYEBALLS_DELAY,
+    setup: Optional[SocketSetup] = None,
 ) -> socket.socket:
-    """Connect to the first address that answers, starting attempts ``delay`` apart"""
+    """Connect to the first address that answers, starting attempts ``delay`` apart
+
+    ``setup`` is called with every new socket and its address before connecting.
+    """
 
     if local_host:
         local_family = socket.AF_INET6 if ":" in local_host else socket.AF_INET
@@ -69,7 +78,7 @@ async def connect_any(
     winner: Optional[socket.socket] = None
     try:
         for address in candidates:
-            tasks.append(asyncio.ensure_future(_connect_one(address, port, local_host)))
+            tasks.append(asyncio.ensure_future(_connect_one(address, port, local_host, setup)))
             winner = await _wait_first(tasks, delay, errors)
             if winner:
                 return winner

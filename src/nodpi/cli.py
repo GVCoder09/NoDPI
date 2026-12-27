@@ -42,6 +42,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not retry the ClientHello over new connections when the server is silent",
     )
     parser.add_argument(
+        "--no-small-window",
+        dest="small_window",
+        action="store_false",
+        help="Do not use a tiny TCP window for Google video servers (Windows only)",
+    )
+    parser.add_argument(
         "--no-skip-dead-hosts",
         dest="skip_dead_hosts",
         action="store_false",
@@ -116,6 +122,7 @@ def config_from_args(args: argparse.Namespace) -> ProxyConfig:
     config.blacklist_file = args.blacklist
     config.disordering = args.disordering
     config.retries = args.retries
+    config.small_window = args.small_window
     config.skip_dead_hosts = args.skip_dead_hosts
     config.doh = args.doh
     config.doh_servers = args.doh_servers

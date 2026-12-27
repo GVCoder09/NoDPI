@@ -4,6 +4,7 @@ import asyncio
 from typing import Awaitable, Callable, List, Optional, Sequence, Tuple
 
 from nodpi.proxy.desync import send_with
+from nodpi.proxy.small_window import restore_window
 
 Connection = Tuple[asyncio.StreamReader, asyncio.StreamWriter]
 Winner = Tuple[asyncio.StreamReader, asyncio.StreamWriter, bytes, str]
@@ -32,6 +33,7 @@ async def _attempt(
         first = await reader.read(READ_CHUNK)
         if not first:
             raise ConnectionError("closed by server")
+        restore_window(writer.get_extra_info("socket"))
         return reader, writer, first, method
     except BaseException:
         await _close(writer)
