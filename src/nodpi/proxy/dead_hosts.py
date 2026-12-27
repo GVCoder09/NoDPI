@@ -10,7 +10,7 @@ class DeadHosts:
     def __init__(
         self,
         ttl: float = 60,
-        failures_to_mark: int = 2,
+        failures_to_mark: int = 3,
         network_alive_window: float = 60,
         clock: Callable[[], float] = time.monotonic,
     ):
