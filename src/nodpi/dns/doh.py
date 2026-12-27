@@ -55,6 +55,12 @@ class DohServer:
 
         return None if self.by_ip else self.host
 
+    @property
+    def needs_bootstrap(self) -> bool:
+        """True until the address of a server given by name is known"""
+
+        return self._ips is None
+
     async def _addresses(self, bootstrap: Bootstrap) -> List[Address]:
         if self._ips is None:
             resolved = await bootstrap(self.host)

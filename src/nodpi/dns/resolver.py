@@ -102,9 +102,32 @@ class Resolver:
             future.add_done_callback(lambda _: self._inflight.pop(key, None))
         return await asyncio.shield(future)
 
-    async def _resolve_uncached(self, host: str, skip: Optional[DohServer] = None) -> List[Address]:
-        for server in self.servers:
-            if server is skip or self._skipped(server):
+    async def _resolve_uncached(self, host: str) -> List[Address]:
+        answer = await self._ask_servers(self.servers, host)
+        if answer is None:
+            return await self._system(host)
+        addresses, ttl = answer
+        expiry = time.monotonic() + (max(MIN_TTL, min(ttl, MAX_TTL)) if addresses else NEGATIVE_TTL)
+        self._cache[host] = (expiry, addresses)
+        if not addresses:
+            raise socket.gaierror(socket.EAI_NONAME, f"{host} not found")
+        return addresses
+
+    async def _bootstrap(self, host: str) -> List[Address]:
+        """Resolve a DoH server itself, without the servers that need it too"""
+
+        host = host.lower()
+        ready = [s for s in self.servers if not s.needs_bootstrap]
+        answer = await self._ask_servers(ready, host)
+        return await self._system(host) if answer is None else answer[0]
+
+    async def _ask_servers(
+        self, servers: List[DohServer], host: str
+    ) -> Optional[Tuple[List[Address], int]]:
+        """Addresses and TTL from the first working server, None if there is none"""
+
+        for server in servers:
+            if self._skipped(server):
                 continue
             try:
                 answer = await self._query_server(server, host)
@@ -112,24 +135,13 @@ class Resolver:
                 self._record_failure(server, e)
                 continue
             self._failures.pop(server.url, None)
-            addresses, ttl = answer
-            expiry = time.monotonic() + (
-                max(MIN_TTL, min(ttl, MAX_TTL)) if addresses else NEGATIVE_TTL
-            )
-            if skip is None:
-                self._cache[host] = (expiry, addresses)
-            if not addresses:
-                raise socket.gaierror(socket.EAI_NONAME, f"{host} not found")
-            return addresses
-        return await self._system(host)
+            return answer
+        return None
 
     async def _query_server(self, server: DohServer, host: str) -> Tuple[List[Address], int]:
-        async def bootstrap(name: str) -> List[Address]:
-            return await self._resolve_uncached(name.lower(), skip=server)
-
         async def one(qtype: int) -> Tuple[int, List[str], int]:
             raw = await asyncio.wait_for(
-                server.query(build_query(host, qtype), bootstrap), QUERY_TIMEOUT
+                server.query(build_query(host, qtype), self._bootstrap), QUERY_TIMEOUT
             )
             return parse_response(raw, qtype)
 
