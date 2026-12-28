@@ -15,7 +15,7 @@ from nodpi.interfaces import (
     IStatistics,
 )
 from nodpi.net import Address, connect_any, is_ip, subnet
-from nodpi.proxy import http
+from nodpi.proxy import http, socks
 from nodpi.proxy.connection import ConnectionInfo
 from nodpi.proxy.dead_hosts import DeadHosts
 from nodpi.proxy.decoy import is_limited, reopen_behind_decoy
@@ -104,19 +104,30 @@ class ConnectionHandler(IConnectionHandler):
         """Handle incoming client connection"""
 
         conn_key: Optional[ConnKey] = None
+        replies = http.REPLIES
         try:
-            client_ip, client_port = writer.get_extra_info("peername")
-            http_data = await http.read_request(reader)
-
-            if not http_data:
+            client_ip, client_port = writer.get_extra_info("peername")[:2]
+            # Browsers open connections in advance, so the first byte may come at any time
+            first = await reader.read(1)
+            if not first:
                 writer.close()
                 return
 
-            method, host, port = http.parse_http_request(http_data)
+            http_data = b""
+            if first == socks.VERSION:
+                replies = socks.REPLIES
+                method = b"SOCKS5"
+                host, port = await socks.accept(
+                    reader, writer, self.config.username, self.config.password
+                )
+            else:
+                http_data = await http.read_request(reader, first)
+                method, host, port = http.parse_http_request(http_data)
+            tunnel = method in (b"CONNECT", b"SOCKS5")
             conn_key = (client_ip, client_port)
-            conn_info = ConnectionInfo(client_ip, host.decode(), method.decode())
+            conn_info = ConnectionInfo(client_ip, host.decode(), method.decode(), replies)
 
-            if method == b"CONNECT":
+            if tunnel:
                 await self.blacklist_manager.check_domain(host)
 
             async with self.connections_lock:
@@ -125,16 +136,16 @@ class ConnectionHandler(IConnectionHandler):
             self.statistics.update_traffic(0, len(http_data))
             conn_info.traffic_out += len(http_data)
 
-            if not await self._check_proxy_authorization(http_data, writer):
+            if http_data and not await self._check_proxy_authorization(http_data, writer):
                 return
 
-            if method == b"CONNECT":
+            if tunnel:
                 await self._handle_https_connection(reader, writer, host, port, conn_key, conn_info)
             else:
                 await self._handle_http_connection(reader, writer, http_data, host, port, conn_key)
 
         except Exception:
-            await self._handle_connection_error(writer, conn_key)
+            await self._handle_connection_error(writer, conn_key, replies)
 
     async def _check_proxy_authorization(
         self, http_data: bytes, writer: asyncio.StreamWriter
@@ -234,12 +245,12 @@ class ConnectionHandler(IConnectionHandler):
         conn_key: ConnKey,
         conn_info: ConnectionInfo,
     ) -> None:
-        """Handle HTTPS CONNECT request"""
+        """Handle a request for a tunnel: HTTP CONNECT or SOCKS5"""
 
         if self._may_skip(conn_info.dst_domain) and self.dead_hosts.is_dead(conn_info.dst_domain):
-            writer.write(http.BAD_GATEWAY)
+            writer.write(conn_info.replies.unavailable)
             await writer.drain()
-            self.statistics.update_traffic(len(http.BAD_GATEWAY), 0)
+            self.statistics.update_traffic(len(conn_info.replies.unavailable), 0)
             await self._close_unpiped(writer, None, conn_key)
             return
 
@@ -291,10 +302,11 @@ class ConnectionHandler(IConnectionHandler):
     async def _confirm_tunnel(
         self, writer: asyncio.StreamWriter, conn_info: ConnectionInfo
     ) -> None:
-        writer.write(http.CONNECTION_ESTABLISHED)
+        reply = conn_info.replies.established
+        writer.write(reply)
         await writer.drain()
-        self.statistics.update_traffic(len(http.CONNECTION_ESTABLISHED), 0)
-        conn_info.traffic_in += len(http.CONNECTION_ESTABLISHED)
+        self.statistics.update_traffic(len(reply), 0)
+        conn_info.traffic_in += len(reply)
 
     async def _race_and_pipe(
         self,
@@ -579,15 +591,17 @@ class ConnectionHandler(IConnectionHandler):
         return f"{conn_key[0]}:{conn_key[1]}"
 
     async def _handle_connection_error(
-        self, writer: asyncio.StreamWriter, conn_key: Optional[ConnKey]
+        self, writer: asyncio.StreamWriter, conn_key: Optional[ConnKey], replies: http.Replies
     ) -> None:
-        """Answer 500, count the error and close the client connection"""
+        """Answer with an error, count it and close the client connection"""
 
         label = self._conn_label(conn_key) if conn_key else "unknown"
+        error = sys.exc_info()[1]
+        reply = getattr(error, "reply", None) or replies.failed
         try:
-            writer.write(http.INTERNAL_SERVER_ERROR)
+            writer.write(reply)
             await writer.drain()
-            self.statistics.update_traffic(len(http.INTERNAL_SERVER_ERROR), 0)
+            self.statistics.update_traffic(len(reply), 0)
         except Exception:
             pass
         finally:
@@ -597,7 +611,6 @@ class ConnectionHandler(IConnectionHandler):
 
             self.statistics.increment_total_connections()
             self.statistics.increment_error_connections()
-            error = sys.exc_info()[1]
             if isinstance(error, (asyncio.TimeoutError, TimeoutError)):
                 self.logger.log_error(f"{label} : connection to server timed out")
             elif isinstance(error, http.BadRequestError):

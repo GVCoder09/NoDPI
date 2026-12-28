@@ -2,7 +2,7 @@
 
 import asyncio
 import base64
-from typing import Optional, Tuple
+from typing import NamedTuple, Optional, Tuple
 
 CONNECTION_ESTABLISHED = b"HTTP/1.1 200 Connection Established\r\n\r\n"
 INTERNAL_SERVER_ERROR = b"HTTP/1.1 500 Internal Server Error\r\n\r\n"
@@ -15,25 +15,36 @@ PROXY_AUTH_REQUIRED = (
 )
 
 
+class Replies(NamedTuple):
+    """What a proxy protocol answers to the client"""
+
+    established: bytes
+    unavailable: bytes
+    failed: bytes
+
+
+REPLIES = Replies(CONNECTION_ESTABLISHED, BAD_GATEWAY, INTERNAL_SERVER_ERROR)
+
 READ_CHUNK = 1500
 MAX_HEADERS_SIZE = 65536
 HEADERS_TIMEOUT = 10
-SOCKS_VERSIONS = (4, 5)
+SOCKS4_VERSION = b"\x04"
 
 
 class BadRequestError(Exception):
-    """The client sent something that is not a valid HTTP proxy request"""
+    """The client sent something that is not a valid proxy request"""
+
+    def __init__(self, message: str, reply: Optional[bytes] = None):
+
+        super().__init__(message)
+        self.reply = reply
 
 
-async def read_request(reader: asyncio.StreamReader) -> bytes:
-    """Read a request up to the end of its headers; empty if the client sent nothing"""
+async def read_request(reader: asyncio.StreamReader, data: bytes) -> bytes:
+    """Read a request that begins with ``data`` up to the end of its headers"""
 
-    # Browsers open connections in advance, so the first bytes may come at any time
-    data = await reader.read(READ_CHUNK)
-    if not data:
-        return b""
-    if data[0] in SOCKS_VERSIONS:
-        raise BadRequestError("SOCKS request received, but NoDPI is an HTTP proxy")
+    if data == SOCKS4_VERSION:
+        raise BadRequestError("SOCKS4 is not supported, use SOCKS5 or HTTP")
 
     while b"\r\n\r\n" not in data:
         if len(data) > MAX_HEADERS_SIZE:

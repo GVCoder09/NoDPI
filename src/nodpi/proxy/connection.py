@@ -2,15 +2,18 @@
 
 from datetime import datetime
 
+from nodpi.proxy.http import Replies
+
 
 class ConnectionInfo:
     """Class to store connection information"""
 
-    def __init__(self, src_ip: str, dst_domain: str, method: str):
+    def __init__(self, src_ip: str, dst_domain: str, method: str, replies: Replies):
 
         self.src_ip = src_ip
         self.dst_domain = dst_domain
         self.method = method
+        self.replies = replies
         self.start_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.traffic_in = 0
         self.traffic_out = 0
