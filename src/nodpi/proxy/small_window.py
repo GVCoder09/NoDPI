@@ -9,6 +9,9 @@ import contextlib
 import ipaddress
 import socket
 import sys
+from typing import Set
+
+from nodpi.net import subnet
 
 # Google video servers
 FILTERED_NETWORKS = [
@@ -20,29 +23,48 @@ SMALL_WINDOW = 2
 # Window scaling is off after a small SO_RCVBUF, and Windows silently ignores anything above 65535
 FULL_WINDOW = 65535
 
-# Linux does not go below 1152 bytes, which is useless here
-SUPPORTED = sys.platform == "win32"
+
+def is_supported() -> bool:
+    """Linux does not go below 1152 bytes, which is useless here"""
+
+    return sys.platform == "win32"
 
 
-def needs_small_window(ip: str) -> bool:
-    """True if the DPI is known to filter this server by IP"""
+class FilteredServers:
+    """Servers known or found to be filtered by IP"""
 
-    if not SUPPORTED:
-        return False
-    address = ipaddress.ip_address(ip.split("%")[0])
-    return any(address in network for network in FILTERED_NETWORKS)
+    def __init__(self) -> None:
+
+        self._learned: Set[str] = set()
+
+    def __contains__(self, ip: str) -> bool:
+        if not is_supported():
+            return False
+        address = ipaddress.ip_address(ip.split("%")[0])
+        return subnet(ip) in self._learned or any(
+            address in network for network in FILTERED_NETWORKS
+        )
+
+    def learn(self, ip: str) -> None:
+        """Remember the network of a server that replied only to a small window"""
+
+        self._learned.add(subnet(ip))
+
+    def forget(self, ip: str) -> None:
+        """The small window does not help anymore"""
+
+        self._learned.discard(subnet(ip))
 
 
-def shrink_window(sock: socket.socket, ip: str) -> None:
-    """Ask for a tiny receive window if the server needs it; call before connecting"""
+def shrink_window(sock: socket.socket) -> None:
+    """Ask for a tiny receive window; call before connecting"""
 
-    if needs_small_window(ip):
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SMALL_WINDOW)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SMALL_WINDOW)
 
 
 def restore_window(sock: socket.socket) -> None:
     """Open the window shrunk by shrink_window; call after the first bytes from the server"""
 
     with contextlib.suppress(OSError):
-        if needs_small_window(sock.getpeername()[0]):
+        if sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF) < FULL_WINDOW:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, FULL_WINDOW)

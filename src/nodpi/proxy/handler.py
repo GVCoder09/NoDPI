@@ -20,8 +20,13 @@ from nodpi.proxy.connection import ConnectionInfo
 from nodpi.proxy.dead_hosts import DeadHosts
 from nodpi.proxy.decoy import is_limited, reopen_behind_decoy
 from nodpi.proxy.desync import send_fragments
-from nodpi.proxy.race import Attempt, race_client_hello
-from nodpi.proxy.small_window import needs_small_window, restore_window, shrink_window
+from nodpi.proxy.race import DECOY, DIRECT, SMALL_WINDOW, Attempt, race_client_hello
+from nodpi.proxy.small_window import (
+    FilteredServers,
+    is_supported,
+    restore_window,
+    shrink_window,
+)
 from nodpi.proxy.tls import TLS_HANDSHAKE, TLS_RECORD_HEADER_LEN, fragment_client_hello
 from nodpi.ui.formatting import format_size
 
@@ -35,17 +40,21 @@ RACE = (
     Attempt(0, "primary"),
     Attempt(0.1, "oob"),
     Attempt(0.2, "primary"),
+    Attempt(0.6, "primary", SMALL_WINDOW),
     Attempt(1.5, "primary"),
     Attempt(1.6, "oob"),
     Attempt(1.7, "primary"),
+    Attempt(2.5, "oob", SMALL_WINDOW),
 )
 DECOY_RACE = (
-    Attempt(0, "primary", decoy=True),
-    Attempt(0.5, "oob", decoy=True),
-    Attempt(1, "primary", decoy=True),
+    Attempt(0, "primary", DECOY),
+    Attempt(0.5, "oob", DECOY),
+    Attempt(1, "primary", DECOY),
+    Attempt(1.5, "primary", SMALL_WINDOW),
     Attempt(2, "primary"),
     Attempt(2.1, "oob"),
-    Attempt(2.2, "primary", decoy=True),
+    Attempt(2.2, "primary", DECOY),
+    Attempt(3, "oob", SMALL_WINDOW),
 )
 # The reply takes longer to start with a small window, but almost every attempt succeeds
 SMALL_WINDOW_RACE = (Attempt(0, "primary"), Attempt(2, "oob"), Attempt(4, "primary"))
@@ -77,6 +86,7 @@ class ConnectionHandler(IConnectionHandler):
         self.tasks: List[asyncio.Task] = []
         self.tasks_lock = asyncio.Lock()
         self.dead_hosts = DeadHosts()
+        self.filtered_servers = FilteredServers()
         self.decoy_refusals = DeadHosts(
             ttl=600, failures_to_mark=2, network_alive_window=float("inf")
         )
@@ -149,39 +159,49 @@ class ConnectionHandler(IConnectionHandler):
             and domain.endswith(VIDEO_SERVER_SUFFIX)
         )
 
-    def _uses_small_window(self, domain: str) -> bool:
-        return self.config.small_window and self.blacklist_manager.is_blocked(domain)
+    def _uses_small_window(self, domain: str, port: int) -> bool:
+        return (
+            self.config.small_window
+            and is_supported()
+            and port == HTTPS_PORT
+            and self.blacklist_manager.is_blocked(domain)
+        )
 
     def _uses_decoy(self, domain: str, port: int, ip: str) -> bool:
         if (
             not self.config.decoy
             or port != HTTPS_PORT
             or domain.endswith(VIDEO_SERVER_SUFFIX)
-            or (self.config.small_window and needs_small_window(ip))
+            or (self.config.small_window and ip in self.filtered_servers)
             or self.decoy_refusals.is_dead(subnet(ip))
         ):
             return False
         return is_limited(ip) or self.blacklist_manager.is_blocked(domain)
 
-    async def _connect(self, domain: str, port: int, small_window: bool) -> socket.socket:
+    async def _connect(self, domain: str, port: int, route: str) -> socket.socket:
         addresses = await self.resolver.resolve(domain)
-        setup = shrink_window if small_window else None
+        small_window = self._uses_small_window(domain, port)
+
+        def setup(sock: socket.socket, ip: str) -> None:
+            if small_window and (route == SMALL_WINDOW or ip in self.filtered_servers):
+                shrink_window(sock)
+
         return await asyncio.wait_for(
             connect_any(addresses, port, self.out_host, setup=setup), CONNECT_TIMEOUT
         )
 
     async def _open_upstream(
-        self, host: bytes, port: int, small_window: bool = False, decoy: bool = True
+        self, host: bytes, port: int, route: str = DECOY
     ) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         domain = host.decode()
-        sock = await self._connect(domain, port, small_window)
+        sock = await self._connect(domain, port, route)
         ip = sock.getpeername()[0]
-        if decoy and self._uses_decoy(domain, port, ip):
+        if route == DECOY and self._uses_decoy(domain, port, ip):
             try:
                 sock = await reopen_behind_decoy(sock)
                 self.decoy_refusals.record_success(subnet(ip))
             except (OSError, asyncio.TimeoutError):
-                sock = await self._connect(domain, port, small_window)
+                sock = await self._connect(domain, port, DIRECT)
                 self.decoy_refusals.record_failure(subnet(ip))
         try:
             return await asyncio.open_connection(sock=sock)
@@ -211,8 +231,7 @@ class ConnectionHandler(IConnectionHandler):
         self.statistics.update_traffic(response_size, 0)
         conn_info.traffic_in += response_size
 
-        small_window = self._uses_small_window(conn_info.dst_domain)
-        remote_reader, remote_writer = await self._open_upstream(host, port, small_window)
+        remote_reader, remote_writer = await self._open_upstream(host, port)
 
         writer.write(http.CONNECTION_ESTABLISHED)
         await writer.drain()
@@ -241,7 +260,7 @@ class ConnectionHandler(IConnectionHandler):
             remote_writer,
             conn_key,
             first_response_timeout=FIRST_RESPONSE_TIMEOUT if sent_hello else None,
-            small_window=small_window,
+            small_window=self._uses_small_window(conn_info.dst_domain, port),
         )
 
     async def _race_and_pipe(
@@ -258,15 +277,19 @@ class ConnectionHandler(IConnectionHandler):
         """Race ClientHello attempts and pipe the client to the first one that replies"""
 
         primary = "disorder" if self.config.disordering else "plain"
-        small_window = self._uses_small_window(conn_info.dst_domain)
+        small_window = self._uses_small_window(conn_info.dst_domain, port)
         server_ip = first_connection[1].get_extra_info("peername")[0]
-        if small_window and needs_small_window(server_ip):
+        if small_window and server_ip in self.filtered_servers:
             race = SMALL_WINDOW_RACE
         elif self._uses_decoy(conn_info.dst_domain, port, server_ip):
             race = DECOY_RACE
         else:
             race = RACE
-        attempts = [a._replace(method=primary) if a.method == "primary" else a for a in race]
+        attempts = [
+            a._replace(method=primary) if a.method == "primary" else a
+            for a in race
+            if small_window or a.route != SMALL_WINDOW
+        ]
 
         def on_sent(n: int) -> None:
             self.statistics.update_traffic(0, n)
@@ -274,7 +297,7 @@ class ConnectionHandler(IConnectionHandler):
 
         winner, attempts_made = await race_client_hello(
             first_connection,
-            lambda attempt: self._open_upstream(host, port, small_window, attempt.decoy),
+            lambda attempt: self._open_upstream(host, port, attempt.route),
             parts,
             attempts,
             FIRST_RESPONSE_TIMEOUT,
@@ -282,6 +305,7 @@ class ConnectionHandler(IConnectionHandler):
         )
 
         if winner is None:
+            self.filtered_servers.forget(server_ip)
             self.logger.log_error(
                 f"{conn_info.dst_domain} : no response from server after ClientHello, "
                 f"{attempts_made} attempts in {FIRST_RESPONSE_TIMEOUT} s"
@@ -300,7 +324,10 @@ class ConnectionHandler(IConnectionHandler):
 
         self.dead_hosts.record_success(conn_info.dst_domain)
 
-        remote_reader, remote_writer, first, _ = winner
+        remote_reader, remote_writer, first, attempt = winner
+        remote_ip = remote_writer.get_extra_info("peername")[0]
+        if attempt.route == SMALL_WINDOW and not is_limited(remote_ip):
+            self.filtered_servers.learn(remote_ip)
         writer.write(first)
         await writer.drain()
         self.statistics.update_traffic(len(first), 0)

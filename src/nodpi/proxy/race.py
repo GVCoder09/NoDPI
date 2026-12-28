@@ -8,21 +8,27 @@ from nodpi.proxy.small_window import restore_window
 from nodpi.proxy.tls import TLS_ALERT
 
 Connection = Tuple[asyncio.StreamReader, asyncio.StreamWriter]
-Winner = Tuple[asyncio.StreamReader, asyncio.StreamWriter, bytes, str]
 
 READ_CHUNK = 65536
+
+DIRECT = "direct"
+DECOY = "decoy"
+SMALL_WINDOW = "small window"
 
 
 class Attempt(NamedTuple):
     """One ClientHello attempt
 
     ``start`` is in seconds since the start of the race, ``method`` tells how to send the
-    ClientHello, ``decoy`` allows to open the connection behind a decoy.
+    ClientHello, ``route`` tells how to open the connection.
     """
 
     start: float
     method: str
-    decoy: bool = False
+    route: str = DIRECT
+
+
+Winner = Tuple[asyncio.StreamReader, asyncio.StreamWriter, bytes, Attempt]
 
 
 async def _close(writer: asyncio.StreamWriter) -> None:
@@ -50,7 +56,7 @@ async def _attempt(
         if attempt.method == "oob" and first[0] == TLS_ALERT:
             raise ConnectionError("OOB is not supported on this route")
         restore_window(writer.get_extra_info("socket"))
-        return reader, writer, first, attempt.method
+        return reader, writer, first, attempt
     except BaseException:
         await _close(writer)
         raise
