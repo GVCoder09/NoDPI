@@ -14,7 +14,7 @@ from nodpi.interfaces import (
     ILogger,
     IStatistics,
 )
-from nodpi.net import connect_any, subnet
+from nodpi.net import Address, connect_any, subnet
 from nodpi.proxy import http
 from nodpi.proxy.connection import ConnectionInfo
 from nodpi.proxy.dead_hosts import DeadHosts
@@ -32,7 +32,7 @@ from nodpi.ui.formatting import format_size
 
 HTTPS_PORT = 443
 READ_CHUNK = 1500
-CONNECT_TIMEOUT = 10
+CONNECT_TIMEOUT = 5
 CLIENT_HELLO_TIMEOUT = 30
 VIDEO_SERVER_SUFFIX = ".googlevideo.com"
 FIRST_RESPONSE_TIMEOUT = 5
@@ -186,9 +186,21 @@ class ConnectionHandler(IConnectionHandler):
             if small_window and (route == SMALL_WINDOW or ip in self.filtered_servers):
                 shrink_window(sock)
 
-        return await asyncio.wait_for(
-            connect_any(addresses, port, self.out_host, setup=setup), CONNECT_TIMEOUT
-        )
+        async def connect(candidates: List[Address]) -> socket.socket:
+            return await asyncio.wait_for(
+                connect_any(candidates, port, self.out_host, setup=setup), CONNECT_TIMEOUT
+            )
+
+        try:
+            return await connect(addresses)
+        except (OSError, asyncio.TimeoutError) as e:
+            spare = await self.resolver.resolve_spare(domain, addresses)
+            if not spare and not isinstance(e, asyncio.TimeoutError):
+                raise
+        sock = await connect(spare or addresses)
+        if spare:
+            self.resolver.remember(domain, spare)
+        return sock
 
     async def _open_upstream(
         self, host: bytes, port: int, route: str = DECOY

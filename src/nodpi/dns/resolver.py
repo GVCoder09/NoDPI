@@ -20,6 +20,7 @@ QUERY_TIMEOUT = 2.5
 MIN_TTL = 30
 MAX_TTL = 3600
 NEGATIVE_TTL = 30
+SPARE_TTL = 600
 FAILURES_TO_SKIP = 3
 SKIP_SERVER_FOR = 300
 
@@ -101,6 +102,21 @@ class Resolver:
             self._inflight[key] = future
             future.add_done_callback(lambda _: self._inflight.pop(key, None))
         return await asyncio.shield(future)
+
+    async def resolve_spare(self, host: str, tried: List[Address]) -> List[Address]:
+        """Addresses from the system resolver that have not been tried yet"""
+
+        if is_ip(host.strip("[]")):
+            return []
+        try:
+            return [a for a in await self._system(host) if a not in tried]
+        except OSError:
+            return []
+
+    def remember(self, host: str, addresses: List[Address]) -> None:
+        """Use these addresses for a while: the ones from DoH did not answer"""
+
+        self._cache[host.lower().rstrip(".")] = (time.monotonic() + SPARE_TTL, addresses)
 
     async def _resolve_uncached(self, host: str) -> List[Address]:
         answer = await self._ask_servers(self.servers, host)
