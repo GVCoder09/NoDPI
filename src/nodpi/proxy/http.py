@@ -1,5 +1,6 @@
 """HTTP proxy protocol helpers: request parsing, authorization, fixed responses"""
 
+import asyncio
 import base64
 from typing import Optional, Tuple
 
@@ -14,26 +15,70 @@ PROXY_AUTH_REQUIRED = (
 )
 
 
+READ_CHUNK = 1500
+MAX_HEADERS_SIZE = 65536
+HEADERS_TIMEOUT = 10
+SOCKS_VERSIONS = (4, 5)
+
+
+class BadRequestError(Exception):
+    """The client sent something that is not a valid HTTP proxy request"""
+
+
+async def read_request(reader: asyncio.StreamReader) -> bytes:
+    """Read a request up to the end of its headers; empty if the client sent nothing"""
+
+    # Browsers open connections in advance, so the first bytes may come at any time
+    data = await reader.read(READ_CHUNK)
+    if not data:
+        return b""
+    if data[0] in SOCKS_VERSIONS:
+        raise BadRequestError("SOCKS request received, but NoDPI is an HTTP proxy")
+
+    while b"\r\n\r\n" not in data:
+        if len(data) > MAX_HEADERS_SIZE:
+            raise BadRequestError("request headers are too long")
+        first_line = data.lstrip(b"\r\n")
+        if first_line and not first_line[:1].isalpha():
+            raise BadRequestError("not an HTTP request")
+        try:
+            chunk = await asyncio.wait_for(reader.read(READ_CHUNK), HEADERS_TIMEOUT)
+        except asyncio.TimeoutError:
+            chunk = b""
+        if not chunk:
+            raise BadRequestError("incomplete HTTP request")
+        data += chunk
+    return data.lstrip(b"\r\n")
+
+
+def _split_host_port(value: bytes, default_port: int) -> Tuple[bytes, int]:
+    if value.startswith(b"["):
+        host, _, port = value[1:].partition(b"]")
+        port = port[1:]
+    else:
+        host, _, port = value.partition(b":")
+    try:
+        return host, int(port) if port else default_port
+    except ValueError:
+        raise BadRequestError("invalid port in HTTP request") from None
+
+
 def parse_http_request(http_data: bytes) -> Tuple[bytes, bytes, int]:
     """Parse HTTP request to extract method, host and port"""
 
     headers = http_data.split(b"\r\n")
     first_line = headers[0].split(b" ")
-    method = first_line[0]
-    url = first_line[1]
+    if len(first_line) < 2:
+        raise BadRequestError("not an HTTP request")
+    method, url = first_line[:2]
 
     if method == b"CONNECT":
-        host_port = url.split(b":")
-        host = host_port[0]
-        port = int(host_port[1]) if len(host_port) > 1 else 443
+        host, port = _split_host_port(url, 443)
     else:
         host_header = next((h for h in headers if h.startswith(b"Host: ")), None)
         if not host_header:
-            raise ValueError("Missing Host header")
-
-        host_port = host_header[6:].split(b":")
-        host = host_port[0]
-        port = int(host_port[1]) if len(host_port) > 1 else 80
+            raise BadRequestError("missing Host header")
+        host, port = _split_host_port(host_header[6:], 80)
 
     return method, host, port
 

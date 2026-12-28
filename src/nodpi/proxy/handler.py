@@ -70,7 +70,7 @@ class ConnectionHandler(IConnectionHandler):
         conn_key: Optional[ConnKey] = None
         try:
             client_ip, client_port = writer.get_extra_info("peername")
-            http_data = await reader.read(READ_CHUNK)
+            http_data = await http.read_request(reader)
 
             if not http_data:
                 writer.close()
@@ -492,6 +492,8 @@ class ConnectionHandler(IConnectionHandler):
             error = sys.exc_info()[1]
             if isinstance(error, (asyncio.TimeoutError, TimeoutError)):
                 self.logger.log_error(f"{label} : connection to server timed out")
+            elif isinstance(error, http.BadRequestError):
+                self.logger.log_error(f"{label} : {error}")
             elif isinstance(error, OSError):
                 self.logger.log_error(f"{label} : {type(error).__name__}: {error}")
             else:
