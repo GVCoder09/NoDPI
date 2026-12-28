@@ -45,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-small-window",
         dest="small_window",
         action="store_false",
-        help="Do not use a tiny TCP window for Google video servers (Windows only)",
+        help="Do not use a tiny TCP window for Google video servers",
     )
     parser.add_argument(
         "--no-decoy",

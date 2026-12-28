@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import signal
 import sys
 
 from nodpi import __version__
@@ -13,6 +14,7 @@ from nodpi.cli import config_from_args, parse_args
 from nodpi.dns import build_resolver
 from nodpi.logger import ProxyLogger
 from nodpi.proxy.server import ProxyServer
+from nodpi.proxy.window_rule import temporary_rule
 from nodpi.statistics import Statistics
 
 
@@ -66,8 +68,13 @@ async def run() -> None:
 
     proxy = ProxyServer(config, blacklist_manager, statistics, logger, resolver)
 
+    if sys.platform == "linux":
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+
+    use_rule = sys.platform == "linux" and config.small_window
     try:
-        await proxy.run()
+        with temporary_rule() if use_rule else contextlib.nullcontext():
+            await proxy.run()
     except asyncio.CancelledError:
         await proxy.shutdown()
         logger.info("\n" * 6 + "\033[92m[INFO]:\033[97m Shutting down proxy...")

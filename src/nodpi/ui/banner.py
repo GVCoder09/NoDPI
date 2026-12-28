@@ -11,6 +11,7 @@ from nodpi import __version__
 from nodpi.config import ProxyConfig
 from nodpi.dns import Resolver
 from nodpi.interfaces import IBlacklistManager, ILogger
+from nodpi.proxy.small_window import is_supported
 
 DISCLAIMER = (
     "DISCLAIMER. The developer and/or supplier of this software "
@@ -90,6 +91,8 @@ def print_main_screen(
     for line in blacklist_manager.describe():
         logger.info(INFO + line)
     logger.info(f"{INFO}{resolver.describe()}")
+    if sys.platform == "linux" and config.small_window and not is_supported():
+        logger.info(f"{INFO}Small TCP window needs root or an nftables rule, see README")
 
     logger.info("")
     if config.log_error_file:

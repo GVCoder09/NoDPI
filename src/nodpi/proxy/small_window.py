@@ -12,6 +12,7 @@ import sys
 from typing import Set
 
 from nodpi.net import subnet
+from nodpi.proxy import window_rule
 
 # Google video servers
 FILTERED_NETWORKS = [
@@ -25,9 +26,9 @@ FULL_WINDOW = 65535
 
 
 def is_supported() -> bool:
-    """Linux does not go below 1152 bytes, which is useless here"""
+    """True on Windows and on Linux with the nftables rule"""
 
-    return sys.platform == "win32"
+    return sys.platform == "win32" or (sys.platform == "linux" and window_rule.is_active())
 
 
 class FilteredServers:
@@ -60,6 +61,8 @@ def shrink_window(sock: socket.socket) -> None:
     """Ask for a tiny receive window; call before connecting"""
 
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SMALL_WINDOW)
+    if sys.platform == "linux":
+        window_rule.mark_socket(sock, True)
 
 
 def restore_window(sock: socket.socket) -> None:
@@ -68,3 +71,5 @@ def restore_window(sock: socket.socket) -> None:
     with contextlib.suppress(OSError):
         if sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF) < FULL_WINDOW:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, FULL_WINDOW)
+            if sys.platform == "linux":
+                window_rule.mark_socket(sock, False)
