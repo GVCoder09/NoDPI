@@ -47,7 +47,9 @@ async def _connect_one(
             sock.bind((local_host, 0))
         if setup:
             setup(sock, ip)
-        await asyncio.get_running_loop().sock_connect(sock, (ip, port))
+        # Windows event loop treats a two-item address as IPv4
+        target = (ip, port, 0, 0) if family == socket.AF_INET6 else (ip, port)
+        await asyncio.get_running_loop().sock_connect(sock, target)
         return sock
     except BaseException:
         sock.close()
