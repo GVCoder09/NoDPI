@@ -14,7 +14,7 @@ from nodpi.interfaces import (
     ILogger,
     IStatistics,
 )
-from nodpi.net import Address, connect_any, subnet
+from nodpi.net import Address, connect_any, is_ip, subnet
 from nodpi.proxy import http
 from nodpi.proxy.connection import ConnectionInfo
 from nodpi.proxy.dead_hosts import DeadHosts
@@ -27,7 +27,12 @@ from nodpi.proxy.small_window import (
     restore_window,
     shrink_window,
 )
-from nodpi.proxy.tls import TLS_HANDSHAKE, TLS_RECORD_HEADER_LEN, fragment_client_hello
+from nodpi.proxy.tls import (
+    TLS_HANDSHAKE,
+    TLS_RECORD_HEADER_LEN,
+    extract_sni,
+    fragment_client_hello,
+)
 from nodpi.ui.formatting import format_size
 
 HTTPS_PORT = 443
@@ -178,8 +183,8 @@ class ConnectionHandler(IConnectionHandler):
             return False
         return is_limited(ip) or self.blacklist_manager.is_blocked(domain, ip)
 
-    async def _connect(self, domain: str, port: int, route: str) -> socket.socket:
-        addresses = await self.resolver.resolve(domain)
+    async def _connect(self, host: str, domain: str, port: int, route: str) -> socket.socket:
+        addresses = await self.resolver.resolve(host)
 
         def setup(sock: socket.socket, ip: str) -> None:
             filtered = route == SMALL_WINDOW or ip in self.filtered_servers
@@ -194,26 +199,25 @@ class ConnectionHandler(IConnectionHandler):
         try:
             return await connect(addresses)
         except (OSError, asyncio.TimeoutError) as e:
-            spare = await self.resolver.resolve_spare(domain, addresses)
+            spare = await self.resolver.resolve_spare(host, addresses)
             if not spare and not isinstance(e, asyncio.TimeoutError):
                 raise
         sock = await connect(spare or addresses)
         if spare:
-            self.resolver.remember(domain, spare)
+            self.resolver.remember(host, spare)
         return sock
 
     async def _open_upstream(
-        self, host: bytes, port: int, route: str = DECOY
+        self, host: bytes, domain: str, port: int, route: str = DECOY
     ) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-        domain = host.decode()
-        sock = await self._connect(domain, port, route)
+        sock = await self._connect(host.decode(), domain, port, route)
         ip = sock.getpeername()[0]
         if route == DECOY and self._uses_decoy(domain, port, ip):
             try:
                 sock = await reopen_behind_decoy(sock)
                 self.decoy_refusals.record_success(subnet(ip))
             except (OSError, asyncio.TimeoutError):
-                sock = await self._connect(domain, port, DIRECT)
+                sock = await self._connect(host.decode(), domain, port, DIRECT)
                 self.decoy_refusals.record_failure(subnet(ip))
         try:
             return await asyncio.open_connection(sock=sock)
@@ -239,19 +243,26 @@ class ConnectionHandler(IConnectionHandler):
             await self._close_unpiped(writer, None, conn_key)
             return
 
-        response_size = len(http.CONNECTION_ESTABLISHED)
-        self.statistics.update_traffic(response_size, 0)
-        conn_info.traffic_in += response_size
-
-        remote_reader, remote_writer = await self._open_upstream(host, port)
-
-        writer.write(http.CONNECTION_ESTABLISHED)
-        await writer.drain()
-
-        sent_hello = await self._handle_initial_tls_data(reader, remote_writer, host, conn_info)
-        if sent_hello is None:
+        remote_writer: Optional[asyncio.StreamWriter] = None
+        if is_ip(host.decode()) and port == HTTPS_PORT:
+            await self._confirm_tunnel(writer, conn_info)
+            hello = await self._read_client_hello(reader)
+            if hello:
+                conn_info.dst_domain = extract_sni(hello) or conn_info.dst_domain
+                remote_reader, remote_writer = await self._open_upstream(
+                    host, conn_info.dst_domain, port
+                )
+        else:
+            remote_reader, remote_writer = await self._open_upstream(
+                host, conn_info.dst_domain, port
+            )
+            await self._confirm_tunnel(writer, conn_info)
+            hello = await self._read_client_hello(reader)
+        if not hello:
             await self._close_unpiped(writer, remote_writer, conn_key)
             return
+
+        sent_hello = await self._send_client_hello(remote_writer, hello, conn_info)
         if isinstance(sent_hello, list):
             await self._race_and_pipe(
                 reader,
@@ -276,6 +287,14 @@ class ConnectionHandler(IConnectionHandler):
                 conn_info.dst_domain, port, remote_writer.get_extra_info("peername")[0]
             ),
         )
+
+    async def _confirm_tunnel(
+        self, writer: asyncio.StreamWriter, conn_info: ConnectionInfo
+    ) -> None:
+        writer.write(http.CONNECTION_ESTABLISHED)
+        await writer.drain()
+        self.statistics.update_traffic(len(http.CONNECTION_ESTABLISHED), 0)
+        conn_info.traffic_in += len(http.CONNECTION_ESTABLISHED)
 
     async def _race_and_pipe(
         self,
@@ -311,7 +330,7 @@ class ConnectionHandler(IConnectionHandler):
 
         winner, attempts_made = await race_client_hello(
             first_connection,
-            lambda attempt: self._open_upstream(host, port, attempt.route),
+            lambda attempt: self._open_upstream(host, conn_info.dst_domain, port, attempt.route),
             parts,
             attempts,
             FIRST_RESPONSE_TIMEOUT,
@@ -382,7 +401,7 @@ class ConnectionHandler(IConnectionHandler):
     ) -> None:
         """Handle plain HTTP request"""
 
-        remote_reader, remote_writer = await self._open_upstream(host, port)
+        remote_reader, remote_writer = await self._open_upstream(host, host.decode(), port)
 
         remote_writer.write(http_data)
         await remote_writer.drain()
@@ -394,34 +413,32 @@ class ConnectionHandler(IConnectionHandler):
 
     # ---------------------------------------------------------- ClientHello
 
-    async def _handle_initial_tls_data(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-        host: bytes,
-        conn_info: ConnectionInfo,
-    ) -> Union[None, bool, List[bytes]]:
-        """Forward the ClientHello; True/False if sent, parts to race, None on timeout"""
+    async def _read_client_hello(self, reader: asyncio.StreamReader) -> Optional[bytes]:
+        """First TLS record, or only the first bytes of another protocol; None on failure"""
 
         try:
             head = await asyncio.wait_for(
                 reader.readexactly(TLS_RECORD_HEADER_LEN), CLIENT_HELLO_TIMEOUT
             )
             if head[0] != TLS_HANDSHAKE:
-                writer.write(head)
-                await writer.drain()
-                self.statistics.update_traffic(0, len(head))
-                conn_info.traffic_out += len(head)
-                return False
+                return head
             record_len = int.from_bytes(head[3:5], "big")
-            data = await asyncio.wait_for(reader.readexactly(record_len), CLIENT_HELLO_TIMEOUT)
-        except asyncio.TimeoutError:
+            return head + await asyncio.wait_for(
+                reader.readexactly(record_len), CLIENT_HELLO_TIMEOUT
+            )
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
             return None
-        except asyncio.IncompleteReadError:
-            return False
-        except Exception:
-            self.logger.log_error(f"{host.decode()} : {traceback.format_exc()}")
-            self.statistics.increment_error_connections()
+
+    async def _send_client_hello(
+        self, writer: asyncio.StreamWriter, hello: bytes, conn_info: ConnectionInfo
+    ) -> Union[bool, List[bytes]]:
+        """Forward the ClientHello; True if sent, False if it is not TLS, parts to race"""
+
+        if hello[0] != TLS_HANDSHAKE:
+            writer.write(hello)
+            await writer.drain()
+            self.statistics.update_traffic(0, len(hello))
+            conn_info.traffic_out += len(hello)
             return False
 
         self.statistics.increment_total_connections()
@@ -429,17 +446,16 @@ class ConnectionHandler(IConnectionHandler):
         server_ip = writer.get_extra_info("peername")[0]
         if not self.blacklist_manager.is_blocked(conn_info.dst_domain, server_ip):
             self.statistics.increment_allowed_connections()
-            combined_data = head + data
-            writer.write(combined_data)
+            writer.write(hello)
             await writer.drain()
 
-            self.statistics.update_traffic(0, len(combined_data))
-            conn_info.traffic_out += len(combined_data)
+            self.statistics.update_traffic(0, len(hello))
+            conn_info.traffic_out += len(hello)
             return True
 
         self.statistics.increment_blocked_connections()
 
-        parts = fragment_client_hello(head, data)
+        parts = fragment_client_hello(hello[:TLS_RECORD_HEADER_LEN], hello[TLS_RECORD_HEADER_LEN:])
         if self.config.retries:
             return parts
 

@@ -29,6 +29,14 @@ def extract_sni_position(data: bytes) -> Optional[Tuple[int, int]]:
     return None
 
 
+def extract_sni(record: bytes) -> Optional[str]:
+    """Server name from a whole ClientHello record"""
+
+    data = record[TLS_RECORD_HEADER_LEN:]
+    position = extract_sni_position(data)
+    return data[slice(*position)].decode("ascii", "ignore").lower() if position else None
+
+
 def _record(payload: bytes) -> bytes:
     return FRAGMENT_RECORD_PREFIX + len(payload).to_bytes(2, "big") + payload
 
