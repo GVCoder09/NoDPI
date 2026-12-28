@@ -21,6 +21,14 @@ def is_ip(host: str) -> bool:
         return False
 
 
+def subnet(ip: str) -> str:
+    """Network the address belongs to: /24 for IPv4, /48 for IPv6"""
+
+    address = ip.split("%")[0]
+    prefix = 48 if ":" in address else 24
+    return str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
+
+
 def interleave(addresses: List[Address]) -> List[Address]:
     """Alternate address families, keeping the order within each family"""
 

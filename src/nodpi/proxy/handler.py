@@ -1,6 +1,7 @@
 """Handling of a single client connection: routing, ClientHello, piping"""
 
 import asyncio
+import socket
 import sys
 import traceback
 from typing import Dict, List, Optional, Tuple, Union
@@ -13,16 +14,18 @@ from nodpi.interfaces import (
     ILogger,
     IStatistics,
 )
-from nodpi.net import connect_any
+from nodpi.net import connect_any, subnet
 from nodpi.proxy import http
 from nodpi.proxy.connection import ConnectionInfo
 from nodpi.proxy.dead_hosts import DeadHosts
+from nodpi.proxy.decoy import is_limited, reopen_behind_decoy
 from nodpi.proxy.desync import send_fragments
 from nodpi.proxy.race import Attempt, race_client_hello
 from nodpi.proxy.small_window import needs_small_window, restore_window, shrink_window
 from nodpi.proxy.tls import TLS_HANDSHAKE, TLS_RECORD_HEADER_LEN, fragment_client_hello
 from nodpi.ui.formatting import format_size
 
+HTTPS_PORT = 443
 READ_CHUNK = 1500
 CONNECT_TIMEOUT = 10
 CLIENT_HELLO_TIMEOUT = 30
@@ -35,6 +38,14 @@ RACE = (
     Attempt(1.5, "primary"),
     Attempt(1.6, "oob"),
     Attempt(1.7, "primary"),
+)
+DECOY_RACE = (
+    Attempt(0, "primary", decoy=True),
+    Attempt(0.5, "oob", decoy=True),
+    Attempt(1, "primary", decoy=True),
+    Attempt(2, "primary"),
+    Attempt(2.1, "oob"),
+    Attempt(2.2, "primary", decoy=True),
 )
 # The reply takes longer to start with a small window, but almost every attempt succeeds
 SMALL_WINDOW_RACE = (Attempt(0, "primary"), Attempt(2, "oob"), Attempt(4, "primary"))
@@ -66,6 +77,9 @@ class ConnectionHandler(IConnectionHandler):
         self.tasks: List[asyncio.Task] = []
         self.tasks_lock = asyncio.Lock()
         self.dead_hosts = DeadHosts()
+        self.decoy_refusals = DeadHosts(
+            ttl=600, failures_to_mark=2, network_alive_window=float("inf")
+        )
 
     # ------------------------------------------------------------------ entry
 
@@ -138,14 +152,37 @@ class ConnectionHandler(IConnectionHandler):
     def _uses_small_window(self, domain: str) -> bool:
         return self.config.small_window and self.blacklist_manager.is_blocked(domain)
 
-    async def _open_upstream(
-        self, host: bytes, port: int, small_window: bool = False
-    ) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-        addresses = await self.resolver.resolve(host.decode())
+    def _uses_decoy(self, domain: str, port: int, ip: str) -> bool:
+        if (
+            not self.config.decoy
+            or port != HTTPS_PORT
+            or domain.endswith(VIDEO_SERVER_SUFFIX)
+            or (self.config.small_window and needs_small_window(ip))
+            or self.decoy_refusals.is_dead(subnet(ip))
+        ):
+            return False
+        return is_limited(ip) or self.blacklist_manager.is_blocked(domain)
+
+    async def _connect(self, domain: str, port: int, small_window: bool) -> socket.socket:
+        addresses = await self.resolver.resolve(domain)
         setup = shrink_window if small_window else None
-        sock = await asyncio.wait_for(
+        return await asyncio.wait_for(
             connect_any(addresses, port, self.out_host, setup=setup), CONNECT_TIMEOUT
         )
+
+    async def _open_upstream(
+        self, host: bytes, port: int, small_window: bool = False, decoy: bool = True
+    ) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        domain = host.decode()
+        sock = await self._connect(domain, port, small_window)
+        ip = sock.getpeername()[0]
+        if decoy and self._uses_decoy(domain, port, ip):
+            try:
+                sock = await reopen_behind_decoy(sock)
+                self.decoy_refusals.record_success(subnet(ip))
+            except (OSError, asyncio.TimeoutError):
+                sock = await self._connect(domain, port, small_window)
+                self.decoy_refusals.record_failure(subnet(ip))
         try:
             return await asyncio.open_connection(sock=sock)
         except BaseException:
@@ -223,7 +260,12 @@ class ConnectionHandler(IConnectionHandler):
         primary = "disorder" if self.config.disordering else "plain"
         small_window = self._uses_small_window(conn_info.dst_domain)
         server_ip = first_connection[1].get_extra_info("peername")[0]
-        race = SMALL_WINDOW_RACE if small_window and needs_small_window(server_ip) else RACE
+        if small_window and needs_small_window(server_ip):
+            race = SMALL_WINDOW_RACE
+        elif self._uses_decoy(conn_info.dst_domain, port, server_ip):
+            race = DECOY_RACE
+        else:
+            race = RACE
         attempts = [a._replace(method=primary) if a.method == "primary" else a for a in race]
 
         def on_sent(n: int) -> None:
@@ -232,7 +274,7 @@ class ConnectionHandler(IConnectionHandler):
 
         winner, attempts_made = await race_client_hello(
             first_connection,
-            lambda: self._open_upstream(host, port, small_window),
+            lambda attempt: self._open_upstream(host, port, small_window, attempt.decoy),
             parts,
             attempts,
             FIRST_RESPONSE_TIMEOUT,

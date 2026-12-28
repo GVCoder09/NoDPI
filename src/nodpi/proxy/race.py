@@ -14,10 +14,15 @@ READ_CHUNK = 65536
 
 
 class Attempt(NamedTuple):
-    """One ClientHello attempt: seconds since the start of the race and the sending method"""
+    """One ClientHello attempt
+
+    ``start`` is in seconds since the start of the race, ``method`` tells how to send the
+    ClientHello, ``decoy`` allows to open the connection behind a decoy.
+    """
 
     start: float
     method: str
+    decoy: bool = False
 
 
 async def _close(writer: asyncio.StreamWriter) -> None:
@@ -29,23 +34,23 @@ async def _close(writer: asyncio.StreamWriter) -> None:
 
 
 async def _attempt(
-    connect: Callable[[], Awaitable[Connection]],
+    connect: Callable[[Attempt], Awaitable[Connection]],
     parts: List[bytes],
-    method: str,
+    attempt: Attempt,
     on_sent: Callable[[int], None],
 ) -> Winner:
-    reader, writer = await connect()
+    reader, writer = await connect(attempt)
     try:
-        await send_with(writer, parts, method)
+        await send_with(writer, parts, attempt.method)
         on_sent(sum(len(p) for p in parts))
         first = await reader.read(READ_CHUNK)
         if not first:
             raise ConnectionError("closed by server")
         # Some routes, e.g. a VPN, pass the urgent byte as data and break the ClientHello
-        if method == "oob" and first[0] == TLS_ALERT:
+        if attempt.method == "oob" and first[0] == TLS_ALERT:
             raise ConnectionError("OOB is not supported on this route")
         restore_window(writer.get_extra_info("socket"))
-        return reader, writer, first, method
+        return reader, writer, first, attempt.method
     except BaseException:
         await _close(writer)
         raise
@@ -77,7 +82,7 @@ async def _first_success(tasks: List[asyncio.Task], timeout: float) -> Optional[
 
 async def race_client_hello(
     first_connection: Connection,
-    connect: Callable[[], Awaitable[Connection]],
+    connect: Callable[[Attempt], Awaitable[Connection]],
     parts: List[bytes],
     attempts: Sequence[Attempt],
     timeout: float,
@@ -90,7 +95,7 @@ async def race_client_hello(
     tasks: List[asyncio.Task] = []
     winner: Optional[Winner] = None
 
-    async def reuse_first() -> Connection:
+    async def reuse_first(_: Attempt) -> Connection:
         return first_connection
 
     try:
@@ -103,7 +108,7 @@ async def race_client_hello(
                     return winner, len(tasks)
             tasks.append(
                 asyncio.ensure_future(
-                    _attempt(connect if tasks else reuse_first, parts, attempt.method, on_sent)
+                    _attempt(connect if tasks else reuse_first, parts, attempt, on_sent)
                 )
             )
 
