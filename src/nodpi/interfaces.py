@@ -9,8 +9,8 @@ class IBlacklistManager(ABC):
     """Interface for blacklist management"""
 
     @abstractmethod
-    def is_blocked(self, domain: str) -> bool:
-        """Check if domain is in blacklist"""
+    def is_blocked(self, domain: str, ip: str) -> bool:
+        """Check if domain or its server address is in blacklist"""
 
     @abstractmethod
     async def check_domain(self, domain: bytes) -> None:

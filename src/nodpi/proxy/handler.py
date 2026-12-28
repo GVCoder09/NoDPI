@@ -159,12 +159,12 @@ class ConnectionHandler(IConnectionHandler):
             and domain.endswith(VIDEO_SERVER_SUFFIX)
         )
 
-    def _uses_small_window(self, domain: str, port: int) -> bool:
+    def _uses_small_window(self, domain: str, port: int, ip: str) -> bool:
         return (
             self.config.small_window
             and is_supported()
             and port == HTTPS_PORT
-            and self.blacklist_manager.is_blocked(domain)
+            and self.blacklist_manager.is_blocked(domain, ip)
         )
 
     def _uses_decoy(self, domain: str, port: int, ip: str) -> bool:
@@ -176,14 +176,14 @@ class ConnectionHandler(IConnectionHandler):
             or self.decoy_refusals.is_dead(subnet(ip))
         ):
             return False
-        return is_limited(ip) or self.blacklist_manager.is_blocked(domain)
+        return is_limited(ip) or self.blacklist_manager.is_blocked(domain, ip)
 
     async def _connect(self, domain: str, port: int, route: str) -> socket.socket:
         addresses = await self.resolver.resolve(domain)
-        small_window = self._uses_small_window(domain, port)
 
         def setup(sock: socket.socket, ip: str) -> None:
-            if small_window and (route == SMALL_WINDOW or ip in self.filtered_servers):
+            filtered = route == SMALL_WINDOW or ip in self.filtered_servers
+            if filtered and self._uses_small_window(domain, port, ip):
                 shrink_window(sock)
 
         async def connect(candidates: List[Address]) -> socket.socket:
@@ -272,7 +272,9 @@ class ConnectionHandler(IConnectionHandler):
             remote_writer,
             conn_key,
             first_response_timeout=FIRST_RESPONSE_TIMEOUT if sent_hello else None,
-            small_window=self._uses_small_window(conn_info.dst_domain, port),
+            small_window=self._uses_small_window(
+                conn_info.dst_domain, port, remote_writer.get_extra_info("peername")[0]
+            ),
         )
 
     async def _race_and_pipe(
@@ -289,8 +291,8 @@ class ConnectionHandler(IConnectionHandler):
         """Race ClientHello attempts and pipe the client to the first one that replies"""
 
         primary = "disorder" if self.config.disordering else "plain"
-        small_window = self._uses_small_window(conn_info.dst_domain, port)
         server_ip = first_connection[1].get_extra_info("peername")[0]
+        small_window = self._uses_small_window(conn_info.dst_domain, port, server_ip)
         if small_window and server_ip in self.filtered_servers:
             race = SMALL_WINDOW_RACE
         elif self._uses_decoy(conn_info.dst_domain, port, server_ip):
@@ -424,7 +426,8 @@ class ConnectionHandler(IConnectionHandler):
 
         self.statistics.increment_total_connections()
 
-        if not self.blacklist_manager.is_blocked(conn_info.dst_domain):
+        server_ip = writer.get_extra_info("peername")[0]
+        if not self.blacklist_manager.is_blocked(conn_info.dst_domain, server_ip):
             self.statistics.increment_allowed_connections()
             combined_data = head + data
             writer.write(combined_data)

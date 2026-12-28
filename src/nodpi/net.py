@@ -3,7 +3,8 @@
 import asyncio
 import ipaddress
 import socket
-from typing import Callable, List, Optional, Tuple
+from bisect import bisect_right
+from typing import Callable, Iterable, List, Optional, Tuple
 
 Address = Tuple[int, str]
 SocketSetup = Callable[[socket.socket, str], None]
@@ -27,6 +28,27 @@ def subnet(ip: str) -> str:
     address = ip.split("%")[0]
     prefix = 48 if ":" in address else 24
     return str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
+
+
+class NetworkSet:
+    """Fast lookup of an address in a large set of networks"""
+
+    def __init__(self, networks: Iterable[str]):
+
+        parsed = [ipaddress.ip_network(n, strict=False) for n in networks]
+        self._networks = {
+            version: list(ipaddress.collapse_addresses(n for n in parsed if n.version == version))
+            for version in (4, 6)
+        }
+        self._starts = {
+            version: [int(n.network_address) for n in found]
+            for version, found in self._networks.items()
+        }
+
+    def __contains__(self, ip: str) -> bool:
+        address = ipaddress.ip_address(ip.split("%")[0])
+        i = bisect_right(self._starts[address.version], int(address)) - 1
+        return i >= 0 and address in self._networks[address.version][i]
 
 
 def interleave(addresses: List[Address]) -> List[Address]:

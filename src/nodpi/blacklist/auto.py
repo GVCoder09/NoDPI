@@ -27,7 +27,7 @@ class AutoBlacklistManager(IBlacklistManager):
         self._ssl.check_hostname = False
         self._ssl.verify_mode = ssl.CERT_NONE
 
-    def is_blocked(self, domain: str) -> bool:
+    def is_blocked(self, domain: str, ip: str) -> bool:
         """Check if domain is in blacklist"""
 
         return domain in self.blocked

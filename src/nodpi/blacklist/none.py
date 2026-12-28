@@ -8,7 +8,7 @@ from nodpi.interfaces import IBlacklistManager
 class NoBlacklistManager(IBlacklistManager):
     """Blacklist manager that treats every domain as blocked"""
 
-    def is_blocked(self, domain: str) -> bool:
+    def is_blocked(self, domain: str, ip: str) -> bool:
         """Check if domain is in blacklist"""
         return True
 

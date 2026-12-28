@@ -7,12 +7,11 @@ right after a whitelisted one is not frozen either.
 
 import asyncio
 import contextlib
-import ipaddress
 import socket
 import ssl
 import struct
-from bisect import bisect_right
 
+from nodpi.net import NetworkSet
 from nodpi.proxy.limited_networks import LIMITED_NETWORKS
 
 DECOY_NAME = "nodejs.org"
@@ -20,18 +19,13 @@ DECOY_TIMEOUT = 2
 RESET_DELAY = 0.05
 RESET_ON_CLOSE = struct.pack("ii", 1, 0)
 
-_networks = list(ipaddress.collapse_addresses(map(ipaddress.IPv4Network, LIMITED_NETWORKS)))
-_starts = [int(network.network_address) for network in _networks]
+_limited = NetworkSet(LIMITED_NETWORKS)
 
 
 def is_limited(ip: str) -> bool:
     """True if the server belongs to a hosting provider limited by DPI"""
 
-    if ":" in ip:
-        return False
-    address = ipaddress.IPv4Address(ip)
-    i = bisect_right(_starts, int(address)) - 1
-    return i >= 0 and address in _networks[i]
+    return ip in _limited
 
 
 def _client_hello(name: str) -> bytes:
