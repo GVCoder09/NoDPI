@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-skip-dead-hosts",
         dest="skip_dead_hosts",
         action="store_false",
-        help="Do not refuse connections to hosts that failed several times in a row",
+        help="Do not refuse connections to video servers that failed several times in a row",
     )
     parser.add_argument(
         "--no-doh",

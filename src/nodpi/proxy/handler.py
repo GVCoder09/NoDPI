@@ -26,6 +26,7 @@ from nodpi.ui.formatting import format_size
 READ_CHUNK = 1500
 CONNECT_TIMEOUT = 10
 CLIENT_HELLO_TIMEOUT = 30
+VIDEO_SERVER_SUFFIX = ".googlevideo.com"
 FIRST_RESPONSE_TIMEOUT = 5
 RACE_METHODS = ("primary", "oob", "primary")
 RACE_SCHEDULE = (0, 0.1, 0.2, 1.5, 1.6, 1.7)
@@ -119,6 +120,15 @@ class ConnectionHandler(IConnectionHandler):
 
     # ------------------------------------------------------------- upstream
 
+    def _may_skip(self, domain: str) -> bool:
+        """True for video servers: the player switches to another one when refused"""
+
+        return (
+            self.config.retries
+            and self.config.skip_dead_hosts
+            and domain.endswith(VIDEO_SERVER_SUFFIX)
+        )
+
     def _uses_small_window(self, domain: str) -> bool:
         return self.config.small_window and self.blacklist_manager.is_blocked(domain)
 
@@ -147,11 +157,7 @@ class ConnectionHandler(IConnectionHandler):
     ) -> None:
         """Handle HTTPS CONNECT request"""
 
-        if (
-            self.config.retries
-            and self.config.skip_dead_hosts
-            and self.dead_hosts.is_dead(conn_info.dst_domain)
-        ):
+        if self._may_skip(conn_info.dst_domain) and self.dead_hosts.is_dead(conn_info.dst_domain):
             writer.write(http.BAD_GATEWAY)
             await writer.drain()
             self.statistics.update_traffic(len(http.BAD_GATEWAY), 0)
@@ -239,7 +245,9 @@ class ConnectionHandler(IConnectionHandler):
                 f"{attempts} attempts in {FIRST_RESPONSE_TIMEOUT} s"
             )
             self.statistics.increment_error_connections()
-            if self.config.skip_dead_hosts and self.dead_hosts.record_failure(conn_info.dst_domain):
+            if self._may_skip(conn_info.dst_domain) and self.dead_hosts.record_failure(
+                conn_info.dst_domain
+            ):
                 self.logger.log_error(
                     f"{conn_info.dst_domain} : no response "
                     f"{self.dead_hosts.failures_to_mark} times in a row, "
