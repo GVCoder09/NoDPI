@@ -18,7 +18,7 @@ from nodpi.net import Address, connect_any, is_ip, subnet
 from nodpi.proxy import http, socks
 from nodpi.proxy.connection import ConnectionInfo
 from nodpi.proxy.dead_hosts import DeadHosts
-from nodpi.proxy.decoy import is_limited, reopen_behind_decoy
+from nodpi.proxy.decoy import CHECK_HOST, DecoyName, is_limited, reopen_behind_decoy
 from nodpi.proxy.desync import send_fragments
 from nodpi.proxy.race import DECOY, DIRECT, SMALL_WINDOW, Attempt, race_client_hello
 from nodpi.proxy.small_window import (
@@ -92,6 +92,9 @@ class ConnectionHandler(IConnectionHandler):
         self.tasks_lock = asyncio.Lock()
         self.dead_hosts = DeadHosts()
         self.filtered_servers = FilteredServers()
+        self.decoy_name = DecoyName(
+            lambda: self._connect(CHECK_HOST, CHECK_HOST, HTTPS_PORT, DIRECT)
+        )
         self.decoy_refusals = DeadHosts(
             ttl=600, failures_to_mark=2, network_alive_window=float("inf")
         )
@@ -225,7 +228,7 @@ class ConnectionHandler(IConnectionHandler):
         ip = sock.getpeername()[0]
         if route == DECOY and self._uses_decoy(domain, port, ip):
             try:
-                sock = await reopen_behind_decoy(sock)
+                sock = await reopen_behind_decoy(sock, self.decoy_name.current)
                 self.decoy_refusals.record_success(subnet(ip))
             except (OSError, asyncio.TimeoutError):
                 sock = await self._connect(host.decode(), domain, port, DIRECT)

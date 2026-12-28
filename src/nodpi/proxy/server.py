@@ -85,6 +85,8 @@ class ProxyServer:
         if not self.config.quiet:
             asyncio.create_task(self.display_stats())
         asyncio.create_task(self.connection_handler.cleanup_tasks())
+        if self.config.decoy:
+            asyncio.create_task(self.connection_handler.decoy_name.keep_working())
 
         await self.server.serve_forever()
 
