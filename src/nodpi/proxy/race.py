@@ -1,7 +1,7 @@
 """Racing several upstream connections for the first server reply to a ClientHello"""
 
 import asyncio
-from typing import Awaitable, Callable, List, Optional, Sequence, Tuple
+from typing import Awaitable, Callable, List, NamedTuple, Optional, Sequence, Tuple
 
 from nodpi.proxy.desync import send_with
 from nodpi.proxy.small_window import restore_window
@@ -11,6 +11,13 @@ Connection = Tuple[asyncio.StreamReader, asyncio.StreamWriter]
 Winner = Tuple[asyncio.StreamReader, asyncio.StreamWriter, bytes, str]
 
 READ_CHUNK = 65536
+
+
+class Attempt(NamedTuple):
+    """One ClientHello attempt: seconds since the start of the race and the sending method"""
+
+    start: float
+    method: str
 
 
 async def _close(writer: asyncio.StreamWriter) -> None:
@@ -72,12 +79,11 @@ async def race_client_hello(
     first_connection: Connection,
     connect: Callable[[], Awaitable[Connection]],
     parts: List[bytes],
-    methods: Sequence[str],
-    schedule: Sequence[float],
+    attempts: Sequence[Attempt],
     timeout: float,
     on_sent: Callable[[int], None],
 ) -> Tuple[Optional[Winner], int]:
-    """Start attempts at schedule offsets; return the first replying one and attempts count"""
+    """Start attempts one by one; return the first replying one and attempts count"""
 
     loop = asyncio.get_running_loop()
     start = loop.time()
@@ -88,17 +94,16 @@ async def race_client_hello(
         return first_connection
 
     try:
-        for i, offset in enumerate(schedule):
-            if offset >= timeout:
+        for attempt in attempts:
+            if attempt.start >= timeout:
                 break
             if tasks:
-                winner = await _first_success(tasks, start + offset - loop.time())
+                winner = await _first_success(tasks, start + attempt.start - loop.time())
                 if winner:
                     return winner, len(tasks)
-            method = methods[i % len(methods)]
             tasks.append(
                 asyncio.ensure_future(
-                    _attempt(reuse_first if i == 0 else connect, parts, method, on_sent)
+                    _attempt(connect if tasks else reuse_first, parts, attempt.method, on_sent)
                 )
             )
 

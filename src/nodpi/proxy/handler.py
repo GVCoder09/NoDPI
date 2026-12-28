@@ -18,7 +18,7 @@ from nodpi.proxy import http
 from nodpi.proxy.connection import ConnectionInfo
 from nodpi.proxy.dead_hosts import DeadHosts
 from nodpi.proxy.desync import send_fragments
-from nodpi.proxy.race import race_client_hello
+from nodpi.proxy.race import Attempt, race_client_hello
 from nodpi.proxy.small_window import needs_small_window, restore_window, shrink_window
 from nodpi.proxy.tls import TLS_HANDSHAKE, TLS_RECORD_HEADER_LEN, fragment_client_hello
 from nodpi.ui.formatting import format_size
@@ -28,10 +28,16 @@ CONNECT_TIMEOUT = 10
 CLIENT_HELLO_TIMEOUT = 30
 VIDEO_SERVER_SUFFIX = ".googlevideo.com"
 FIRST_RESPONSE_TIMEOUT = 5
-RACE_METHODS = ("primary", "oob", "primary")
-RACE_SCHEDULE = (0, 0.1, 0.2, 1.5, 1.6, 1.7)
+RACE = (
+    Attempt(0, "primary"),
+    Attempt(0.1, "oob"),
+    Attempt(0.2, "primary"),
+    Attempt(1.5, "primary"),
+    Attempt(1.6, "oob"),
+    Attempt(1.7, "primary"),
+)
 # The reply takes longer to start with a small window, but almost every attempt succeeds
-SMALL_WINDOW_RACE_SCHEDULE = (0, 2, 4)
+SMALL_WINDOW_RACE = (Attempt(0, "primary"), Attempt(2, "oob"), Attempt(4, "primary"))
 
 ConnKey = Tuple[str, int]
 
@@ -215,26 +221,20 @@ class ConnectionHandler(IConnectionHandler):
         """Race ClientHello attempts and pipe the client to the first one that replies"""
 
         primary = "disorder" if self.config.disordering else "plain"
-        methods = [primary if m == "primary" else m for m in RACE_METHODS]
-
         small_window = self._uses_small_window(conn_info.dst_domain)
         server_ip = first_connection[1].get_extra_info("peername")[0]
-        schedule = (
-            SMALL_WINDOW_RACE_SCHEDULE
-            if small_window and needs_small_window(server_ip)
-            else RACE_SCHEDULE
-        )
+        race = SMALL_WINDOW_RACE if small_window and needs_small_window(server_ip) else RACE
+        attempts = [a._replace(method=primary) if a.method == "primary" else a for a in race]
 
         def on_sent(n: int) -> None:
             self.statistics.update_traffic(0, n)
             conn_info.traffic_out += n
 
-        winner, attempts = await race_client_hello(
+        winner, attempts_made = await race_client_hello(
             first_connection,
             lambda: self._open_upstream(host, port, small_window),
             parts,
-            methods,
-            schedule,
+            attempts,
             FIRST_RESPONSE_TIMEOUT,
             on_sent,
         )
@@ -242,7 +242,7 @@ class ConnectionHandler(IConnectionHandler):
         if winner is None:
             self.logger.log_error(
                 f"{conn_info.dst_domain} : no response from server after ClientHello, "
-                f"{attempts} attempts in {FIRST_RESPONSE_TIMEOUT} s"
+                f"{attempts_made} attempts in {FIRST_RESPONSE_TIMEOUT} s"
             )
             self.statistics.increment_error_connections()
             if self._may_skip(conn_info.dst_domain) and self.dead_hosts.record_failure(
