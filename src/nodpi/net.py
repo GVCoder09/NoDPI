@@ -70,7 +70,8 @@ async def _connect_one(
     address: Address, port: int, local_host: Optional[str], setup: Optional[SocketSetup]
 ) -> socket.socket:
     family, ip = address
-    sock = socket.socket(family, socket.SOCK_STREAM)
+    # asyncio disables Nagle's algorithm only if the protocol is set
+    sock = socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     try:
         sock.setblocking(False)
         if local_host:

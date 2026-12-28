@@ -49,7 +49,7 @@ async def reopen_behind_decoy(sock: socket.socket) -> socket.socket:
         sock.close()
     await asyncio.sleep(RESET_DELAY)
 
-    new = socket.socket(sock.family, socket.SOCK_STREAM)
+    new = socket.socket(sock.family, sock.type, sock.proto)
     try:
         new.setblocking(False)
         new.bind(local)
