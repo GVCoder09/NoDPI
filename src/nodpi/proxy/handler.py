@@ -126,6 +126,11 @@ class ConnectionHandler(IConnectionHandler):
             else:
                 http_data = await http.read_request(reader, first)
                 method, host, port = http.parse_http_request(http_data)
+            self.statistics.update_traffic(0, len(http_data))
+
+            if http_data and not await self._check_proxy_authorization(http_data, writer):
+                return
+
             tunnel = method in (b"CONNECT", b"SOCKS5")
             conn_key = (client_ip, client_port)
             conn_info = ConnectionInfo(client_ip, host.decode(), method.decode(), replies)
@@ -136,11 +141,7 @@ class ConnectionHandler(IConnectionHandler):
             async with self.connections_lock:
                 self.active_connections[conn_key] = conn_info
 
-            self.statistics.update_traffic(0, len(http_data))
             conn_info.traffic_out += len(http_data)
-
-            if http_data and not await self._check_proxy_authorization(http_data, writer):
-                return
 
             if tunnel:
                 await self._handle_https_connection(reader, writer, host, port, conn_key, conn_info)
