@@ -61,8 +61,6 @@ async def run() -> None:
     blacklist_manager = create_blacklist_manager(config, logger, resolver)
     statistics = Statistics()
 
-    logger.set_error_counter_callback(statistics.increment_error_connections)
-
     if sys.platform == "win32" and not config.quiet:
         _start_tray(config.start_in_tray)
 
