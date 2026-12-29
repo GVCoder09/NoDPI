@@ -10,7 +10,7 @@ import sys
 from nodpi import __version__
 from nodpi.autostart import manage_autostart
 from nodpi.blacklist import create_blacklist_manager
-from nodpi.cli import config_from_args, parse_args
+from nodpi.cli import autostart_arguments, config_from_args, parse_args
 from nodpi.dns import build_resolver
 from nodpi.logger import ProxyLogger
 from nodpi.proxy.server import ProxyServer
@@ -25,7 +25,7 @@ def _handle_autostart(install: bool) -> None:
         print("\033[91m[ERROR]: Autostart works only in executable version\033[0m")
         sys.exit(1)
 
-    manage_autostart("install" if install else "uninstall")
+    manage_autostart("install" if install else "uninstall", autostart_arguments())
     sys.exit(0)
 
 

@@ -88,5 +88,5 @@ class IAutostartManager(ABC):
 
     @staticmethod
     @abstractmethod
-    def manage_autostart(action: str) -> None:
-        """Manage autostart"""
+    def manage_autostart(action: str, arguments: List[str]) -> None:
+        """Manage autostart, ``arguments`` are the options to start the proxy with"""

@@ -1,7 +1,8 @@
 """Windows autostart via the HKCU Run registry key"""
 
-import os
+import subprocess
 import sys
+from typing import List
 
 from nodpi.interfaces import IAutostartManager
 
@@ -13,14 +14,15 @@ class WindowsAutostartManager(IAutostartManager):
     """Manages Windows autostart registry entries"""
 
     @staticmethod
-    def manage_autostart(action: str = "install") -> None:
+    def manage_autostart(action: str, arguments: List[str]) -> None:
         """Manages Windows autostart registry entries"""
 
         import winreg  # pylint: disable=import-outside-toplevel,import-error
 
         exe_path = sys.executable
-        blacklist_path = f"{os.path.dirname(exe_path)}/blacklist.txt"
-        command = f'"{exe_path}" --blacklist "{blacklist_path}" --start-in-tray'
+        if "--start-in-tray" not in arguments:
+            arguments = [*arguments, "--start-in-tray"]
+        command = subprocess.list2cmdline([exe_path, *arguments])
 
         try:
             key = winreg.HKEY_CURRENT_USER

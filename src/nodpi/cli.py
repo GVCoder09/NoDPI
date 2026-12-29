@@ -1,9 +1,14 @@
 """Command line arguments"""
 
 import argparse
+import os
+import sys
 from typing import List, Optional
 
 from nodpi.config import ProxyConfig
+
+BLACKLIST_MODES = {"blacklist", "no_blacklist", "autoblacklist"}
+PATH_OPTIONS = {"blacklist", "log_access", "log_error"}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -114,6 +119,36 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     """Parse command line arguments"""
 
     return build_parser().parse_args(argv)
+
+
+def autostart_arguments(argv: Optional[List[str]] = None) -> List[str]:
+    """Options given next to --install, with file paths that work from any directory"""
+
+    parser = build_parser()
+    actions = parser._actions  # pylint: disable=protected-access
+    for action in actions:
+        action.default = argparse.SUPPRESS
+    given = vars(parser.parse_args(argv))
+
+    if not BLACKLIST_MODES & given.keys():
+        given["blacklist"] = os.path.join(os.path.dirname(sys.executable), "blacklist.txt")
+
+    arguments = []
+    for action in actions:
+        if action.dest not in given or action.dest in ("install", "uninstall"):
+            continue
+
+        option = action.option_strings[-1]
+        value = given[action.dest]
+        if action.nargs == 0:
+            arguments.append(option)
+        elif action.dest in PATH_OPTIONS:
+            arguments += [option, os.path.abspath(value)]
+        else:
+            values = value if isinstance(value, list) else [value]
+            arguments += [f"{option}={item}" for item in values]
+
+    return arguments
 
 
 def config_from_args(args: argparse.Namespace) -> ProxyConfig:
