@@ -53,14 +53,21 @@ ctypes.windll.user32.CallWindowProcW.argtypes = [
     ctypes.wintypes.WPARAM,
     ctypes.wintypes.LPARAM,
 ]
-ctypes.windll.user32.SetWindowLongPtrW.restype = ctypes.c_void_p
-ctypes.windll.user32.SetWindowLongPtrW.argtypes = [
+# 32-bit user32.dll has no *PtrW functions
+if ctypes.sizeof(ctypes.c_void_p) == 8:
+    _set_window_long = ctypes.windll.user32.SetWindowLongPtrW
+    _get_window_long = ctypes.windll.user32.GetWindowLongPtrW
+else:
+    _set_window_long = ctypes.windll.user32.SetWindowLongW
+    _get_window_long = ctypes.windll.user32.GetWindowLongW
+_set_window_long.restype = ctypes.c_void_p
+_set_window_long.argtypes = [
     ctypes.wintypes.HWND,
     ctypes.c_int,
     ctypes.c_void_p,
 ]
-ctypes.windll.user32.GetWindowLongPtrW.restype = ctypes.c_void_p
-ctypes.windll.user32.GetWindowLongPtrW.argtypes = [
+_get_window_long.restype = ctypes.c_void_p
+_get_window_long.argtypes = [
     ctypes.wintypes.HWND,
     ctypes.c_int,
 ]
@@ -275,7 +282,7 @@ class WindowsTrayIcon:
         if not self._console_hwnd:
             return
 
-        orig = ctypes.windll.user32.GetWindowLongPtrW(self._console_hwnd, GWL_WNDPROC)
+        orig = _get_window_long(self._console_hwnd, GWL_WNDPROC)
 
         if orig is None or orig == 0:
             self._start_minimize_polling()
@@ -292,9 +299,7 @@ class WindowsTrayIcon:
         self._hooked_console_proc_ref = WNDPROCTYPE(_hooked)
         self._orig_console_proc = orig
 
-        ctypes.windll.user32.SetWindowLongPtrW(
-            self._console_hwnd, GWL_WNDPROC, self._hooked_console_proc_ref
-        )
+        _set_window_long(self._console_hwnd, GWL_WNDPROC, self._hooked_console_proc_ref)
 
     def _start_minimize_polling(self) -> None:
 
