@@ -83,7 +83,7 @@ def print_main_screen(
         logger.info(update_message)
 
     logger.info(
-        f"{INFO}Proxy is running on {config.host}:{config.port} "
+        f"{INFO}Proxy (HTTP and SOCKS5) is running on {config.host}:{config.port} "
         f"at {datetime.now().strftime('%H:%M on %Y-%m-%d')}"
     )
 
