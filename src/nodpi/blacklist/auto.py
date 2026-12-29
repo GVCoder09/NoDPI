@@ -1,44 +1,63 @@
 """Blacklist that detects blocked domains automatically"""
 
 import asyncio
+import os
 import ssl
-from typing import List
+from typing import Dict, List
 
+from nodpi.blacklist.file import FileBlacklistManager
 from nodpi.config import ProxyConfig
 from nodpi.dns import Resolver
-from nodpi.interfaces import IBlacklistManager
 from nodpi.net import connect_any
 
 CHECK_TIMEOUT = 4
 HTTPS_PORT = 443
 
 
-class AutoBlacklistManager(IBlacklistManager):
-    """Blacklist manager that automatically detects blocked domains"""
+class AutoBlacklistManager(FileBlacklistManager):
+    """Blacklist manager that automatically detects blocked domains and adds them to the file"""
 
     def __init__(self, config: ProxyConfig, resolver: Resolver):
 
-        self.blacklist_file = config.blacklist_file
+        super().__init__(config)
         self.out_host = config.out_host
         self.resolver = resolver
-        self.blocked: List[str] = []
         self.whitelist: List[str] = []
+        self._checks: Dict[str, asyncio.Future] = {}
         self._ssl = ssl.create_default_context()
         self._ssl.check_hostname = False
         self._ssl.verify_mode = ssl.CERT_NONE
 
-    def is_blocked(self, domain: str, ip: str) -> bool:
-        """Check if domain is in blacklist"""
+    def load_blacklist(self) -> None:
+        """Load domains saved earlier, if there are any"""
 
-        return domain in self.blocked
+        if os.path.exists(self.blacklist_file):
+            super().load_blacklist()
+
+    def _save(self, name: str) -> None:
+        self.blocked.append(name.replace("www.", ""))
+        with open(self.blacklist_file, "a+b") as f:
+            if f.tell():
+                f.seek(-1, os.SEEK_END)
+                if f.read() != b"\n":
+                    f.write(b"\n")
+            f.write(name.encode() + b"\n")
 
     async def check_domain(self, domain: bytes) -> None:
         """Mark the domain as blocked if TCP connects but the TLS handshake times out"""
 
-        name = domain.decode()
-        if name in self.blocked or name in self.whitelist:
+        name = domain.decode().lower()
+        if name in self.whitelist or self._is_domain_blocked(name):
             return
 
+        check = self._checks.get(name)
+        if check is None:
+            check = asyncio.ensure_future(self._check(name))
+            self._checks[name] = check
+            check.add_done_callback(lambda _: self._checks.pop(name, None))
+        await asyncio.shield(check)
+
+    async def _check(self, name: str) -> None:
         try:
             addresses = await self.resolver.resolve(name)
             sock = await asyncio.wait_for(
@@ -54,9 +73,7 @@ class AutoBlacklistManager(IBlacklistManager):
             )
         except asyncio.TimeoutError:
             sock.close()
-            self.blocked.append(name)
-            with open(self.blacklist_file, "a", encoding="utf-8") as f:
-                f.write(name + "\n")
+            self._save(name)
             return
         except Exception:
             sock.close()

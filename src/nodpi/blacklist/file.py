@@ -47,10 +47,10 @@ class FileBlacklistManager(IBlacklistManager):
     def is_blocked(self, domain: str, ip: str) -> bool:
         """Check if domain or its server address is in blacklist"""
 
-        if ip in self._network_set:
-            return True
+        return ip in self._network_set or self._is_domain_blocked(domain)
 
-        domain = domain.replace("www.", "")
+    def _is_domain_blocked(self, domain: str) -> bool:
+        domain = domain.lower().replace("www.", "")
 
         if self.config.domain_matching == "loose":
             for blocked_domain in self.blocked:
