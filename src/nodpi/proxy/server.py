@@ -88,14 +88,14 @@ class ProxyServer:
         if self.config.decoy:
             asyncio.create_task(self.connection_handler.decoy_name.keep_working())
 
-        await self.server.serve_forever()
+        # Unlike serve_forever(), doesn't wait for clients to disconnect when cancelled
+        await asyncio.get_running_loop().create_future()
 
     async def shutdown(self) -> None:
         """Shutdown the proxy server"""
 
         if self.server:
             self.server.close()
-            await self.server.wait_closed()
 
         for task in self.connection_handler.tasks:
             task.cancel()
