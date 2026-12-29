@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from typing import Optional
+from typing import Optional, Tuple
 from urllib.request import Request, urlopen
 
 from nodpi import __version__
@@ -10,15 +10,26 @@ from nodpi import __version__
 UPDATE_INFO_URL = "https://gvcoder09.github.io/nodpi_site/api/v1/update_info.json"
 
 
+def _version_key(version: str) -> Tuple:
+    """Sort key for versions like 2.4 and 2.4-beta.3; a pre-release is older than its release"""
+
+    release, _, suffix = version.partition("-")
+    numbers = tuple(int(n) for n in release.split("."))
+    if not suffix:
+        return numbers, 1, "", 0
+    name, _, number = suffix.partition(".")
+    return numbers, 0, name, int(number or 0)
+
+
 def fetch_latest_version(timeout: float = 3) -> Optional[str]:
-    """Return the latest version if it differs from the running one (blocking)"""
+    """Return the latest version if it is newer than the running one (blocking)"""
 
     try:
         with urlopen(Request(UPDATE_INFO_URL), timeout=timeout) as response:
             if response.status == 200:
                 data = json.loads(response.read())
                 latest_version = data.get("nodpi", "").get("latest_version", "")
-                if latest_version and latest_version != __version__:
+                if latest_version and _version_key(latest_version) > _version_key(__version__):
                     return latest_version
     except Exception:
         pass
