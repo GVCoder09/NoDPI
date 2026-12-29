@@ -117,3 +117,27 @@ def check_basic_auth(http_data: bytes, username: Optional[str], password: Option
         return False
 
     return given_username == username and given_password == password
+
+
+def strip_credentials(http_data: bytes) -> bytes:
+    """Remove the proxy credentials from a request before it goes to the website
+
+    Later requests on the same connection are piped without parsing, so the website
+    is also asked to close the connection after its response.
+    """
+
+    head, separator, body = http_data.partition(b"\r\n\r\n")
+    request_line, *headers = head.split(b"\r\n")
+    fields = [(h.partition(b":")[0].strip().lower(), h) for h in headers]
+    if not any(name == b"proxy-authorization" for name, _ in fields):
+        return http_data
+
+    dropped = {b"proxy-authorization", b"proxy-connection"}
+    # A WebSocket needs its Connection header and carries no more HTTP requests
+    websocket = any(name == b"upgrade" and b"websocket" in h.lower() for name, h in fields)
+    if not websocket:
+        dropped.add(b"connection")
+    kept = [h for name, h in fields if name not in dropped]
+    if not websocket:
+        kept.append(b"Connection: close")
+    return b"\r\n".join([request_line, *kept]) + separator + body
