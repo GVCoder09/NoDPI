@@ -85,7 +85,7 @@ class ProxyServer:
 
             sys.exit(1)
 
-        if not self.config.quiet:
+        if not self.config.quiet and sys.stdout.isatty():
             asyncio.create_task(self.display_stats())
         asyncio.create_task(self.connection_handler.cleanup_tasks())
         if self.config.decoy:
