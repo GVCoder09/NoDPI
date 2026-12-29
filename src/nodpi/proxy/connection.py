@@ -14,6 +14,7 @@ class ConnectionInfo:
         self.dst_domain = dst_domain
         self.method = method
         self.replies = replies
+        self.tunnel_open = False
         self.start_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.traffic_in = 0
         self.traffic_out = 0

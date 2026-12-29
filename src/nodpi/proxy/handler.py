@@ -309,6 +309,7 @@ class ConnectionHandler(IConnectionHandler):
         self, writer: asyncio.StreamWriter, conn_info: ConnectionInfo
     ) -> None:
         reply = conn_info.replies.established
+        conn_info.tunnel_open = True
         writer.write(reply)
         await writer.drain()
         self.statistics.update_traffic(len(reply), 0)
@@ -599,11 +600,14 @@ class ConnectionHandler(IConnectionHandler):
     async def _handle_connection_error(
         self, writer: asyncio.StreamWriter, conn_key: Optional[ConnKey], replies: http.Replies
     ) -> None:
-        """Answer with an error, count it and close the client connection"""
+        """Answer with an error unless the tunnel is open, count it and close the connection"""
 
         label = self._conn_label(conn_key) if conn_key else "unknown"
         error = sys.exc_info()[1]
         reply = getattr(error, "reply", None) or replies.failed
+        conn_info = self.active_connections.get(conn_key) if conn_key else None
+        if conn_info and conn_info.tunnel_open:
+            reply = b""
         try:
             writer.write(reply)
             await writer.drain()
