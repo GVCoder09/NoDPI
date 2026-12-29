@@ -276,14 +276,17 @@ You can enable error or access logging using parameters `--log-error` and `--log
    ```bash
    sudo docker run -d \
     --name nodpi \
-    -p 8881:8881 \
+    -p 127.0.0.1:8881:8881 \
     -v $(pwd)/blacklist.txt:/tmp/nodpi/blacklist.txt \
     nodpi-proxy \
-    --host 127.0.0.1 \
+    --host 0.0.0.0 \
     --port 8881 \
     --blacklist /tmp/nodpi/blacklist.txt \
     --quiet
-    ```
+   ```
+
+   The proxy is available only on this computer. To use it from other devices, replace `-p 127.0.0.1:8881:8881` with `-p 8881:8881` and set a password with `--auth-username` and `--auth-password`, otherwise anyone who can reach the port will be able to use the proxy.
+
 5) Enjoy!
 
 ## FAQ

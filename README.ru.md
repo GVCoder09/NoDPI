@@ -274,14 +274,17 @@ options:
    ```bash
    sudo docker run -d \
     --name nodpi \
-    -p 8881:8881 \
+    -p 127.0.0.1:8881:8881 \
     -v $(pwd)/blacklist.txt:/tmp/nodpi/blacklist.txt \
     nodpi-proxy \
-    --host 127.0.0.1 \
+    --host 0.0.0.0 \
     --port 8881 \
     --blacklist /tmp/nodpi/blacklist.txt \
     --quiet
-    ```
+   ```
+
+   Прокси доступен только с этого компьютера. Чтобы пользоваться им с других устройств, замените `-p 127.0.0.1:8881:8881` на `-p 8881:8881` и задайте пароль с помощью `--auth-username` и `--auth-password`, иначе прокси сможет использовать любой, кому доступен этот порт.
+
 5) Наслаждайтесь!
 
 ## FAQ
