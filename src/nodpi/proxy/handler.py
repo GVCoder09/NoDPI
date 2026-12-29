@@ -227,11 +227,14 @@ class ConnectionHandler(IConnectionHandler):
         sock = await self._connect(host.decode(), domain, port, route)
         ip = sock.getpeername()[0]
         if route == DECOY and self._uses_decoy(domain, port, ip):
-            try:
-                sock = await reopen_behind_decoy(sock, self.decoy_name.current)
-                self.decoy_refusals.record_success(subnet(ip))
-            except (OSError, asyncio.TimeoutError):
-                sock = await self._connect(host.decode(), domain, port, DIRECT)
+            for next_route in (DECOY, DIRECT):
+                try:
+                    sock = await reopen_behind_decoy(sock, self.decoy_name.current)
+                    self.decoy_refusals.record_success(subnet(ip))
+                    break
+                except (OSError, asyncio.TimeoutError):
+                    sock = await self._connect(host.decode(), domain, port, next_route)
+            else:
                 self.decoy_refusals.record_failure(subnet(ip))
         try:
             return await asyncio.open_connection(sock=sock)
