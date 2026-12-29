@@ -280,6 +280,7 @@ class ConnectionHandler(IConnectionHandler):
             hello = await self._read_client_hello(reader)
             if hello:
                 conn_info.dst_domain = extract_sni(hello) or conn_info.dst_domain
+                await self.blacklist_manager.check_domain(conn_info.dst_domain.encode())
                 remote_reader, remote_writer = await self._open_upstream(
                     host, conn_info.dst_domain, port
                 )

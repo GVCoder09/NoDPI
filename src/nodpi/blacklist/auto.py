@@ -8,7 +8,7 @@ from typing import Dict, List
 from nodpi.blacklist.file import FileBlacklistManager
 from nodpi.config import ProxyConfig
 from nodpi.dns import Resolver
-from nodpi.net import connect_any
+from nodpi.net import connect_any, is_ip
 
 CHECK_TIMEOUT = 4
 HTTPS_PORT = 443
@@ -47,6 +47,9 @@ class AutoBlacklistManager(FileBlacklistManager):
         """Mark the domain as blocked if TCP connects but the TLS handshake times out"""
 
         name = domain.decode().lower()
+        # The name of the site becomes known later, from the ClientHello
+        if is_ip(name):
+            return
         if name in self.whitelist or self._is_domain_blocked(name):
             return
 
