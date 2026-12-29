@@ -96,6 +96,103 @@ jobs:
         path: NoDPI-linux-x64.zip
 
 
+  build-windows-arm:
+    name: Build for Windows (ARM64)
+    runs-on: windows-11-arm
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v6
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+        architecture: arm64
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install pyinstaller pillow
+
+    - name: Build with PyInstaller
+      run: |
+        pyinstaller ./nodpi.spec
+
+    - name: Prepare release artifacts
+      run: |
+        $version = python -c "import sys; sys.path.insert(0, 'src'); import nodpi; print(nodpi.__version__)"
+        $name = "nodpi_v${version}_windows_arm64"
+        New-Item -ItemType Directory $name | Out-Null
+        Copy-Item ./dist/nodpi.exe, ./blacklist.txt, ./LICENSE, ./README.md, ./README.ru.md -Destination $name
+        Copy-Item -Recurse ./blacklists -Destination $name
+        Compress-Archive -Path $name -DestinationPath "$name.zip"
+        "NAME=$name" >> $env:GITHUB_ENV
+
+    - name: Check that the program works
+      run: |
+        $bytes = [IO.File]::ReadAllBytes("$PWD/$env:NAME/nodpi.exe")
+        $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 4)
+        if ($machine -ne 0xAA64) { throw "Not an ARM64 binary: $machine" }
+        $proxy = Start-Process "$PWD/$env:NAME/nodpi.exe" -ArgumentList "--quiet" -WorkingDirectory "$PWD/$env:NAME" -PassThru
+        try {
+          curl.exe -sS -o NUL -w "%{http_code}\n" --fail --retry 10 --retry-delay 2 --retry-all-errors -x http://127.0.0.1:8881 https://example.com
+          if ($LASTEXITCODE -ne 0) { throw "The proxy does not work" }
+        }
+        finally { Stop-Process -Id $proxy.Id -Force -ErrorAction SilentlyContinue }
+
+    - name: Upload artifact (Windows ARM64)
+      uses: actions/upload-artifact@v6
+      with:
+        name: NoDPI-windows-arm
+        path: ${{ env.NAME }}.zip
+
+  build-linux-arm:
+    name: Build for Linux (ARM64)
+    runs-on: ubuntu-22.04-arm
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v6
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install pyinstaller
+
+    - name: Build with PyInstaller
+      run: |
+        pyinstaller ./nodpi.spec
+
+    - name: Prepare release artifacts
+      run: |
+        version=$(PYTHONPATH=src python -c "import nodpi; print(nodpi.__version__)")
+        name="nodpi_v${version}_linux_arm64"
+        mkdir "$name"
+        cp ./dist/nodpi ./blacklist.txt ./LICENSE ./README.md ./README.ru.md "$name/"
+        cp -r ./blacklists "$name/"
+        tar --owner=0 --group=0 -czf "$name.tar.gz" "$name"
+        echo "NAME=$name" >> "$GITHUB_ENV"
+
+    - name: Check that the program works
+      run: |
+        file "$NAME/nodpi" | grep aarch64
+        cd "$NAME"
+        ./nodpi --quiet &
+        curl -sS -o /dev/null -w "%{http_code}\n" --fail --retry 10 --retry-delay 2 --retry-all-errors -x http://127.0.0.1:8881 https://example.com
+        kill $!
+
+    - name: Upload artifact (Linux ARM64)
+      uses: actions/upload-artifact@v6
+      with:
+        name: NoDPI-linux-arm
+        path: ${{ env.NAME }}.tar.gz
+
   build-macos-intel:
     name: Build for macOS (Intel)
     runs-on: macos-15-intel  # Intel-based macOS runner
