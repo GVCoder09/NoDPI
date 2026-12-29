@@ -118,7 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     """Parse command line arguments"""
 
-    return build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if (args.auth_username is None) != (args.auth_password is None):
+        parser.error("--auth-username and --auth-password must be used together")
+    return args
 
 
 def autostart_arguments(argv: Optional[List[str]] = None) -> List[str]:
