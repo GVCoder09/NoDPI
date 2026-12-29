@@ -40,8 +40,10 @@
     - [Alternatives](#alternatives)
   - [Terms of Use and Disclaimer](#terms-of-use-and-disclaimer)
   - [Quick start](#quick-start)
+    - [Connecting over SOCKS5](#connecting-over-socks5)
     - [Additional Blacklists](#additional-blacklists)
     - [Add to startup in Windows and Linux](#add-to-startup-in-windows-and-linux)
+    - [Small TCP window on Linux](#small-tcp-window-on-linux)
     - [Supported arguments](#supported-arguments)
     - [Running on Windows 7](#running-on-windows-7)
   - [Run from source code](#run-from-source-code)
@@ -66,11 +68,13 @@ NoDPI launches a proxy server on your computer through which you direct http(s) 
 
 The packet contains a field that holds the SNI record. The ClientHello message is split into several TLS records: the portion preceding the SNI, the portion containing the SNI (character by character), and the portion following the SNI. A header indicating the ClientHello type is added to each of these parts. Unless out-of-order packet handling (disordering) is disabled, the first of these parts is sent with a TTL=1, causing it to be dropped by the nearest network device. As a result, the DPI (Deep Packet Inspection) system fails to identify the domain for which the connection is being established and allows the connection to proceed. The operating system subsequently retransmits the first part with a standard TTL.
 
-Some providers let only part of such connections through. So if the server does not answer, NoDPI quickly tries again over a few new connections, using different methods, and keeps the first one that works. If nothing works within 5 seconds, the connection is closed instead of hanging until the browser times out. If a host fails like this three times in a row, NoDPI refuses connections to it for 1 minute (disable with `--no-skip-dead-hosts`). Retries can be disabled with `--no-retry`.
+Some providers let only part of such connections through. So if the server does not answer, NoDPI quickly tries again over a few new connections, using different methods, and keeps the first one that works. If nothing works within 5 seconds, the connection is closed instead of hanging until the browser times out. If a Google video server fails like this three times in a row, NoDPI refuses connections to it for 1 minute, so that the player switches to another one (disable with `--no-skip-dead-hosts`). Retries can be disabled with `--no-retry`.
 
-Some Google video servers are filtered by IP: the DPI looks at the first bytes of the server's reply, so hiding the SNI does not help. For these servers NoDPI on Windows starts the connection with a TCP window of 2 bytes, which splits the beginning of the reply between packets, and opens the window right after that. Such connections take about half a second longer to start. This can be disabled with `--no-small-window`.
+Some Google video servers are filtered by IP: the DPI looks at the first bytes of the server's reply, so hiding the SNI does not help. For these servers NoDPI on Windows and Linux starts the connection with a TCP window of 2 bytes, which splits the beginning of the reply between packets, and opens the window right after that. Such connections take about half a second longer to start. The same method is tried for other sites from the blacklist that do not answer, and NoDPI remembers where it helped until restart. This can be disabled with `--no-small-window`. Linux needs [a firewall rule](#small-tcp-window-on-linux) for this.
 
-Site names are resolved via DNS over HTTPS (Google, then Cloudflare, then the system DNS), so the provider cannot spoof DNS answers. Local names always use the system DNS. You can add your own server with `--doh-server` or disable this with `--no-doh`.
+Foreign hosting providers (Cloudflare, Hetzner, DigitalOcean, OVH) are often limited in another way: the site starts to load and freezes after about 16 KB. NoDPI first opens a decoy connection with an allowed site name to such a server, then the real one from the same local port, and the DPI leaves it alone. This works for any site on these networks and for all sites from the blacklist, and adds 0.1-0.2 seconds to a new connection. This can be disabled with `--no-decoy`.
+
+Site names are resolved via DNS over HTTPS (Google, then Cloudflare, then the system DNS), so the provider cannot spoof DNS answers. If the address does not answer, NoDPI tries the one from the system DNS. Local names always use the system DNS. You can add your own server with `--doh-server` or disable this with `--no-doh`.
 
 Also, the TLS version is replaced by version 1.3, which is the most modern (but this does not mean that your data begins to be transmitted according to the specifications of this version). All this together allows you to get around the lock.
 
@@ -142,9 +146,15 @@ Your use of this software constitutes your agreement to the terms of this discla
 
 Please report any problems and malfunctions to us on [the Issues page](https://github.com/GVCoder09/NoDPI/issues)
 
+### Connecting over SOCKS5
+
+HTTP and SOCKS5 work on the same address and port, NoDPI tells them apart by itself. The username and password, if set, are the same for both. Only TCP is supported: UDP and SOCKS4 are not.
+
 ### Additional Blacklists
 
 By default, a blacklist containing YouTube-only domains is used. Additional lists can be found [here](https://github.com/GVCoder09/NoDPI/tree/main/blacklists).
+
+Each line of the file is a domain, an IP address (`1.2.3.4`) or a network (`1.2.3.0/24`). Addresses are compared with the server a site is opened from. Lines starting with `#` are ignored.
 
 ### Add to startup in Windows and Linux
 
@@ -152,11 +162,34 @@ By default, a blacklist containing YouTube-only domains is used. Additional list
 > This option is only available in executable versions
 
 > [!IMPORTANT]
-> Make sure the file `blacklist.txt` is located next to the executable file.
+> Make sure the file `blacklist.txt` is located next to the executable file, or set another path with `--blacklist`.
 
-1) Run the command `nodpi --install`. The program will be added to startup via the Windows registry (`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`) or via `systemd` in Linux
+1) Run the command `nodpi --install` together with the options you need, for example `nodpi --install --host 192.168.1.10 --port 8881`. To change them later, run the command again. The program will be added to startup via the Windows registry (`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`) or via `systemd` in Linux
 2) Restart your computer
 3) Enjoy!
+
+### Small TCP window on Linux
+
+Linux does not let programs use such a small window, so an nftables rule is needed. NoDPI finds out by itself whether the rule is there. If NoDPI runs as root, it adds the rule at startup and removes it on exit. Otherwise add it once, it will be restored after a reboot:
+
+```
+sudo tee /etc/systemd/system/nodpi-window.service <<'EOT'
+[Unit]
+Description=Small TCP window for NoDPI
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=nft 'table inet nodpi { chain out { type filter hook output priority mangle; policy accept; meta priority 0:5 tcp window 1152 tcp window set 2; }; }'
+ExecStop=nft 'delete table inet nodpi'
+
+[Install]
+WantedBy=multi-user.target
+EOT
+sudo systemctl enable --now nodpi-window
+```
+
+The rule only affects connections of NoDPI. To remove it, run `sudo systemctl disable --now nodpi-window`.
 
 ### Supported arguments
 
@@ -164,7 +197,7 @@ By default, a blacklist containing YouTube-only domains is used. Additional list
 usage: nodpi [-h] [--host HOST] [--port PORT] [--out-host OUT_HOST] 
 [--blacklist BLACKLIST | --no-blacklist | --autoblacklist]
                [--no-disorder] [--no-retry] [--no-small-window]
-               [--no-skip-dead-hosts]
+               [--no-decoy] [--no-skip-dead-hosts]
                [--no-doh] [--doh-server URL]
                [--domain-matching {loose,strict}] 
                [--auth-username AUTH_USERNAME] [--auth-password AUTH_PASSWORD] [--log-access LOG_ACCESS] [--log-error LOG_ERROR] 
@@ -184,9 +217,10 @@ options:
   --no-retry            Do not retry the ClientHello over new connections when
                         the server is silent
   --no-small-window     Do not use a tiny TCP window for Google video servers
-                        (Windows only)
-  --no-skip-dead-hosts  Do not refuse connections to hosts that failed several
-                        times in a row
+  --no-decoy            Do not open decoy connections to servers whose traffic
+                        DPI freezes
+  --no-skip-dead-hosts  Do not refuse connections to video servers that failed
+                        several times in a row
   --no-doh              Resolve names with the system DNS instead of DNS over
                         HTTPS
   --doh-server URL      Own DoH resolver tried first, must support HTTP/1.1,
