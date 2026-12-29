@@ -197,6 +197,12 @@ class ConnectionHandler(IConnectionHandler):
             return False
         return is_limited(ip) or self.blacklist_manager.is_blocked(domain, ip)
 
+    def _is_own_address(self, sock: socket.socket) -> bool:
+        """True if NoDPI has connected to itself, which would repeat endlessly"""
+
+        ip, port = sock.getpeername()[:2]
+        return port == self.config.port and (ip.startswith("127.") or ip == sock.getsockname()[0])
+
     async def _connect(self, host: str, domain: str, port: int, route: str) -> socket.socket:
         addresses = await self.resolver.resolve(host)
 
@@ -206,9 +212,13 @@ class ConnectionHandler(IConnectionHandler):
                 shrink_window(sock)
 
         async def connect(candidates: List[Address]) -> socket.socket:
-            return await asyncio.wait_for(
+            sock = await asyncio.wait_for(
                 connect_any(candidates, port, self.out_host, setup=setup), CONNECT_TIMEOUT
             )
+            if self._is_own_address(sock):
+                sock.close()
+                raise http.BadRequestError("request to the address of the proxy itself")
+            return sock
 
         try:
             return await connect(addresses)
