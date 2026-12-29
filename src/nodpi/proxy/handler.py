@@ -432,7 +432,7 @@ class ConnectionHandler(IConnectionHandler):
 
         remote_reader, remote_writer = await self._open_upstream(host, host.decode(), port)
 
-        remote_writer.write(http.strip_credentials(http_data))
+        remote_writer.write(http.prepare_request(http_data))
         await remote_writer.drain()
 
         self.statistics.increment_total_connections()
