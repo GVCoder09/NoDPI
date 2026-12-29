@@ -49,6 +49,12 @@ class DohServer:
         self._idle: List[Connection] = []
         self._ssl = ssl.create_default_context()
 
+    def close(self) -> None:
+        """Close idle connections"""
+
+        while self._idle:
+            _close(self._idle.pop())
+
     @property
     def sni(self) -> Optional[str]:
         """Server name sent in the ClientHello, None when connecting by IP"""
@@ -170,4 +176,4 @@ class DohServer:
 
 def _close(conn: Connection) -> None:
     with contextlib.suppress(Exception):
-        conn[1].close()
+        conn[1].transport.abort()

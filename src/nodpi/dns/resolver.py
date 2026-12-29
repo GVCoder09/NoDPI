@@ -72,6 +72,12 @@ class Resolver:
         self._failures: Dict[str, int] = {}
         self._skip_until: Dict[str, float] = {}
 
+    def close(self) -> None:
+        """Close connections to DoH servers"""
+
+        for server in self.servers:
+            server.close()
+
     def describe(self) -> str:
         """Human readable resolver chain for the startup banner"""
 

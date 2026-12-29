@@ -17,6 +17,9 @@ try:
 except ImportError:
     get_update_message = None
 
+SHUTDOWN_TIMEOUT = 1
+CLOSE_DELAY = 0.05
+
 
 class ProxyServer:
     """Main proxy server class"""
@@ -97,5 +100,11 @@ class ProxyServer:
         if self.server:
             self.server.close()
 
-        for task in self.connection_handler.tasks:
+        tasks = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in tasks:
             task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=SHUTDOWN_TIMEOUT)
+        self.resolver.close()
+        # Python 3.8 prints errors about connections still open when the event loop closes
+        await asyncio.sleep(CLOSE_DELAY)

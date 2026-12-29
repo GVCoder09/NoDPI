@@ -147,6 +147,9 @@ class ConnectionHandler(IConnectionHandler):
             else:
                 await self._handle_http_connection(reader, writer, http_data, host, port, conn_key)
 
+        except asyncio.CancelledError:
+            writer.transport.abort()
+            raise
         except Exception:
             await self._handle_connection_error(writer, conn_key, replies)
 
