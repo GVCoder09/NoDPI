@@ -86,10 +86,10 @@ def parse_http_request(http_data: bytes) -> Tuple[bytes, bytes, int]:
     if method == b"CONNECT":
         host, port = _split_host_port(url, 443)
     else:
-        host_header = next((h for h in headers if h.startswith(b"Host: ")), None)
+        host_header = next((h for h in headers if h.lower().startswith(b"host:")), None)
         if not host_header:
             raise BadRequestError("missing Host header")
-        host, port = _split_host_port(host_header[6:], 80)
+        host, port = _split_host_port(host_header[5:].strip(), 80)
 
     return method, host, port
 
